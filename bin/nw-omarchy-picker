@@ -43,7 +43,8 @@ STATE = os.path.expanduser("~/.local/state/omarchy/current")
 THEMES_DIR = "/usr/share/omarchy/themes"
 PREVIEWS_DIR = os.path.expanduser("~/.cache/omarchy/theme-selector/previews")
 IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp")
-TILE_W, TILE_H = 264, 149          # 16:9 thumbnails
+TILE_W, TILE_H = 420, 236          # 16:9 thumbnails — big cards like
+                                   # Omarchy's quickshell image grid
 COLS = 3
 
 # ─────────────────────────── theme ────────────────────────────────────────
@@ -102,20 +103,18 @@ window.{PICKER_CLASS} {{ background: transparent; }}
 }}
 .close-btn:hover {{ background: {rgba(fg, 0.10)}; color: {fg};
                    border-radius: 6px; }}
-.tile {{
-  background: {rgba(fg, 0.04)};
-  border: 2px solid transparent;
-  border-radius: 10px;
+/* Clean Omarchy-style card: no box around the tile, just the rounded
+   picture with a name under it. A transparent 3px border is always
+   reserved so the accent ring on the current tile doesn't shift layout. */
+.tile {{ background: transparent; }}
+.tile image {{
+  border: 3px solid transparent;
+  border-radius: 12px;
 }}
-.tile:hover {{ background: {rgba(fg, 0.10)}; }}
-.tile.current {{ border-color: {acc}; }}
-.tile-img {{ border-radius: 8px; }}
-.tile-name {{ font-size: 10px; color: {dim}; padding: 4px 2px 6px; }}
+.tile:hover image {{ border-color: {rgba(fg, 0.35)}; }}
+.tile.current image {{ border-color: {acc}; }}
+.tile-name {{ font-size: 11px; color: {dim}; padding-top: 6px; }}
 .tile.current .tile-name {{ color: {fg}; font-weight: bold; }}
-.tile-placeholder {{
-  background: {rgba(fg, 0.06)}; border-radius: 8px;
-  font-size: 11px; color: {dim};
-}}
 scrolledwindow {{ background: transparent; border: none; }}
 scrollbar {{ background: transparent; }}
 scrollbar slider {{
@@ -208,13 +207,13 @@ class Picker(Gtk.Window):
                  else self._themes())
         sw = Gtk.ScrolledWindow()
         sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sw.set_max_content_height(2 * TILE_H + 120)
+        sw.set_max_content_height(2 * (TILE_H + 56))
         flow = Gtk.FlowBox()
         flow.set_selection_mode(Gtk.SelectionMode.NONE)
         flow.set_homogeneous(True)
         flow.set_max_children_per_line(COLS)
-        flow.set_column_spacing(12)
-        flow.set_row_spacing(12)
+        flow.set_column_spacing(16)
+        flow.set_row_spacing(16)
         self._tiles = []
         for name, path, current in items:
             tile = self._tile(name, path, current)
@@ -226,9 +225,10 @@ class Picker(Gtk.Window):
         # size + center on the primary monitor. The height is computed, not
         # natural: this GTK build reports a ScrolledWindow's natural height as
         # ~46px regardless of content, and the window opened at 924x131.
-        width = COLS * (TILE_W + 24) + 60
-        rows = min(COLS * ((len(items) + COLS - 1) // COLS), 2) or 1
-        height = 110 + rows * (TILE_H + 44)
+        # +6 = the reserved 3px border on each side of every image
+        width = COLS * (TILE_W + 6) + (COLS - 1) * 16 + 52
+        rows = min((len(items) + COLS - 1) // COLS, 2) or 1
+        height = 100 + rows * (TILE_H + 6 + 34 + 16)
         self.set_default_size(width, height)
         self.set_resizable(False)
         vis = self.get_screen().get_rgba_visual()
@@ -294,7 +294,9 @@ class Picker(Gtk.Window):
         lbl = Gtk.Label(label=name)
         lbl.get_style_context().add_class("tile-name")
         lbl.set_ellipsize(3)  # Pango.EllipsizeMode.END
-        lbl.set_max_width_chars(TILE_W // 8)
+        lbl.set_max_width_chars(TILE_W // 10)
+        lbl.set_xalign(0.5)   # name centered under the card, like omarchy
+        lbl.set_halign(Gtk.Align.CENTER)
         col.pack_start(lbl, False, False, 0)
         box.add(col)
         box._img = img
