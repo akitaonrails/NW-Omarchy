@@ -235,7 +235,14 @@ show_style_menu() {
 # Helpers for dynamic-content menus: prepend a fixed icon to every line so
 # every submenu has a consistent leading-icon column for alignment, then
 # strip the icon back off before passing the value to the action.
-prefix_icon() { local icon="$1"; sed "s/^/${icon}  /"; }
+# Empty icon = no-op: prefixing with "" used to leave two LEADING SPACES on
+# every line, which strip_icon's regex can't remove (it anchors on a
+# non-space token), so selected entries kept the spaces and downstream
+# file lookups failed silently (the background picker's dead clicks).
+prefix_icon() {
+    local icon="$1"
+    if [ -n "$icon" ]; then sed "s/^/${icon}  /"; else cat; fi
+}
 strip_icon()  { sed -E 's/^[^[:space:]]+[[:space:]]+//'; }
 
 show_theme_menu() {
@@ -260,7 +267,10 @@ show_background_menu() {
     choice=$(menu "Background" "$bgs")
     [ -z "$choice" ] && { back_to show_style_menu; return; }
     bg=$(printf '%s\n' "$choice" | strip_icon)
-    nw-omarchy-bg-set "$theme_dir/$bg"
+    # Never fail silently: bg-set notifies on success, so a failure here
+    # means the pick didn't resolve to a real file.
+    nw-omarchy-bg-set "$theme_dir/$bg" \
+        || notify-send -u low "  Background" "'$bg' not found in $theme_dir"
 }
 
 show_font_menu() {
