@@ -81,6 +81,18 @@ shopt -u nullglob
 
 # Trigger an immediate render so the rendered files exist in
 # ~/.local/state/omarchy/current/theme/ before bspwm tries to source/import them.
+# omarchy-theme-set resolves themes via $OMARCHY_PATH/themes, but that
+# variable only exists inside Omarchy session environments — not in the
+# non-interactive shells this installer often runs from (e.g. over SSH).
+# Derive a fallback from the detected layout so refresh works either way.
+if [ -z "${OMARCHY_PATH:-}" ]; then
+    if [ -d "$HOME/.local/share/omarchy" ]; then
+        OMARCHY_PATH="$HOME/.local/share/omarchy"
+    elif [ -d /usr/share/omarchy ]; then
+        OMARCHY_PATH="/usr/share/omarchy"
+    fi
+    export OMARCHY_PATH
+fi
 # omarchy-theme-refresh = re-run omarchy-theme-set for the current theme.
 if command -v omarchy-theme-refresh >/dev/null; then
     if [ -f "$HOME/.local/state/omarchy/current/theme.name" ]; then
