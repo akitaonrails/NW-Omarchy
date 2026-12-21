@@ -47,7 +47,7 @@ toggle_existing_menu() {
 # Drive the picker. Same surface as omarchy-menu's `menu()` — rofi reads
 # newline-separated entries on stdin and emits the chosen line on stdout.
 menu() {
-    local prompt="$1" options="$2" extra="${3:-}" preselect="${4:-}"
+    local prompt="$1" options="$2" extra="${3:-}" preselect="${4:-}" rows="${5:-12}"
     # Fixed-height listview (12 rows, capped via theme-str below) so long
     # menus scroll instead of growing past the screen height and getting
     # clipped — -no-fixed-num-lines would expand the window to fit every
@@ -76,7 +76,7 @@ menu() {
     zoom=$(cat "$HOME/.local/state/nw-omarchy/scaling" 2>/dev/null || echo 1.0)
     font_pt=$(awk -v z="$zoom" 'BEGIN { if (z + 0 <= 0) z = 1; printf "%d", 18 / z + 0.5 }')
     args+=(-theme-str "window { width: 600px; }")
-    args+=(-theme-str "listview { lines: 12; }")
+    args+=(-theme-str "listview { lines: $rows; }")
     args+=(-theme-str "entry { placeholder: \"${prompt}…\"; }")
     args+=(-theme-str "* { font: \"JetBrainsMono Nerd Font Mono ${font_pt}\"; }")
     echo -e "$options" | rofi "${args[@]}"
@@ -171,11 +171,24 @@ show_screenrecord_menu() {
     esac
 }
 
+# Omarchy's share-clipboard path stages the clipboard via wl-paste, which is
+# Wayland-only; on X11 we stage it with xclip and hand LocalSend the temp file
+# the same way omarchy-menu-share does.
+share_clipboard() {
+    local tmp
+    tmp=$(mktemp --suffix=.txt)
+    xclip -selection clipboard -o >"$tmp" 2>/dev/null || {
+        notify-send -u critical "Share" "Clipboard is empty"
+        return 1
+    }
+    systemd-run --user --quiet --collect localsend --headless send "$tmp"
+}
+
 show_share_menu() {
     case $(menu "Share" $'\uF07F  Clipboard\n\uEA7B  File\n\uF114  Folder') in
-        *Clipboard*) omarchy-cmd-share clipboard ;;
-        *File*)      terminal -e bash -c "omarchy-cmd-share file" ;;
-        *Folder*)    terminal -e bash -c "omarchy-cmd-share folder" ;;
+        *Clipboard*) share_clipboard ;;
+        *File*)      terminal -e bash -c "omarchy-menu-share file" ;;
+        *Folder*)    terminal -e bash -c "omarchy-menu-share folder" ;;
         *) back_to show_trigger_menu ;;
     esac
 }
@@ -271,7 +284,7 @@ show_setup_menu() {
         *Monitors*)    open_in_editor "$HOME/.config/bspwm/bspwmrc" ;;
         *Keybindings*) open_in_editor "$HOME/.config/sxhkd/sxhkdrc" ;;
         *Input*)       open_in_editor "$HOME/.config/bspwm/bspwmrc" ;;
-        *DNS*)         present_terminal omarchy-setup-dns ;;
+        *DNS*)         present_terminal omarchy-dns ;;
         *Security*)    show_setup_security_menu ;;
         *Config*)      show_setup_config_menu ;;
         *) show_main_menu ;;
@@ -290,8 +303,8 @@ show_setup_power_menu() {
 
 show_setup_security_menu() {
     case $(menu "Security" $'\U000F0237  Fingerprint\n\uEB11  Fido2') in
-        *Fingerprint*) present_terminal omarchy-setup-fingerprint ;;
-        *Fido2*)       present_terminal omarchy-setup-fido2 ;;
+        *Fingerprint*) present_terminal omarchy-setup-security-fingerprint ;;
+        *Fido2*)       present_terminal omarchy-setup-security-fido2 ;;
         *) show_setup_menu ;;
     esac
 }
@@ -347,25 +360,24 @@ show_install_menu() {
 }
 
 show_install_service_menu() {
-    case $(menu "Service" $'\uE707  Dropbox\n\uF487  Tailscale\n\U000F11F1  NordVPN [AUR]\n\U000F03D6  ONCE\n\U000F07F5  Bitwarden\n\uE7F0  Chromium Account') in
-        *Dropbox*)   present_terminal omarchy-install-dropbox ;;
-        *Tailscale*) present_terminal omarchy-install-tailscale ;;
-        *NordVPN*)   present_terminal omarchy-install-nordvpn ;;
-        *ONCE*)      present_terminal omarchy-install-once ;;
+    case $(menu "Service" $'\uE707  Dropbox\n\uF487  Tailscale\n\U000F11F1  NordVPN [AUR]\n\U000F03D6  ONCE\n\U000F07F5  Bitwarden') in
+        *Dropbox*)   present_terminal omarchy-install-service-dropbox ;;
+        *Tailscale*) present_terminal omarchy-install-service-tailscale ;;
+        *NordVPN*)   present_terminal omarchy-install-service-nordvpn ;;
+        *ONCE*)      present_terminal omarchy-install-service-once ;;
         *Bitwarden*) install_and_launch "Bitwarden" "bitwarden bitwarden-cli" "bitwarden" ;;
-        *Chromium*)  present_terminal omarchy-install-chromium-google-account ;;
         *) show_install_menu ;;
     esac
 }
 
 show_install_editor_menu() {
     case $(menu "Editor" $'\uE8DA  VSCode\n\uF15C  Cursor\n\uF15C  Zed\n\uF15C  Sublime Text\n\uF15C  Helix\n\uF15C  Emacs') in
-        *VSCode*)   present_terminal omarchy-install-vscode ;;
+        *VSCode*)   present_terminal omarchy-install-editor-vscode ;;
         *Cursor*)   install_and_launch "Cursor" "cursor-bin" "cursor" ;;
-        *Zed*)      install_and_launch "Zed" "zed" "dev.zed.Zed" ;;
+        *Zed*)      present_terminal omarchy-install-editor-zed ;;
         *Sublime*)  install_and_launch "Sublime Text" "sublime-text-4" "sublime_text" ;;
-        *Helix*)    install "Helix" "helix" ;;
-        *Emacs*)    install "Emacs" "emacs" ;;
+        *Helix*)    present_terminal omarchy-install-editor-helix ;;
+        *Emacs*)    present_terminal omarchy-install-editor-emacs ;;
         *) show_install_menu ;;
     esac
 }
@@ -394,11 +406,11 @@ show_install_ai_menu() {
 
 show_install_gaming_menu() {
     case $(menu "Gaming" $'\uF1B6  Steam\n\U000F08B9  NVIDIA GeForce NOW\n\uF11B  RetroArch [AUR]\n\U000F0373  Minecraft\n\U000F05BA  Xbox Controller [AUR]') in
-        *Steam*)     present_terminal omarchy-install-steam ;;
-        *GeForce*)   present_terminal omarchy-install-geforce-now ;;
-        *RetroArch*) aur_install_and_launch "RetroArch" "retroarch retroarch-assets libretro libretro-fbneo" "com.libretro.RetroArch.desktop" ;;
+        *Steam*)     present_terminal omarchy-install-gaming-steam ;;
+        *GeForce*)   present_terminal omarchy-install-gaming-geforce-now ;;
+        *RetroArch*) present_terminal omarchy-install-gaming-retroarch ;;
         *Minecraft*) install_and_launch "Minecraft" "minecraft-launcher" "minecraft-launcher" ;;
-        *Xbox*)      present_terminal omarchy-install-xbox-controllers ;;
+        *Xbox*)      present_terminal omarchy-install-gaming-xbox-controllers ;;
         *) show_install_menu ;;
     esac
 }
@@ -480,8 +492,8 @@ show_remove_menu() {
         *Preinstalls*) present_terminal omarchy-remove-preinstalls ;;
         *Theme*)       present_terminal omarchy-theme-remove ;;
         *Windows*)     present_terminal "omarchy-windows-vm remove" ;;
-        *Fingerprint*) present_terminal "omarchy-setup-fingerprint --remove" ;;
-        *Fido2*)       present_terminal "omarchy-setup-fido2 --remove" ;;
+        *Fingerprint*) present_terminal omarchy-remove-security-fingerprint ;;
+        *Fido2*)       present_terminal omarchy-remove-security-fido2 ;;
         *) show_main_menu ;;
     esac
 }
@@ -541,7 +553,7 @@ show_update_menu() {
         *Process*)  show_update_process_menu ;;
         *Hardware*) show_update_hardware_menu ;;
         *Firmware*) present_terminal omarchy-update-firmware ;;
-        *Timezone*) present_terminal omarchy-tz-select ;;
+        *Timezone*) show_update_timezone ;;
         *Time*)     present_terminal omarchy-update-time ;;
         *Password*) show_update_password_menu ;;
         *) show_main_menu ;;
@@ -572,13 +584,12 @@ show_update_process_menu() {
 }
 
 show_update_config_menu() {
-    case $(menu "Use default config" $'\U000F035C  Bspwm\n\U000F030C  Sxhkd\n\U000F0567  Picom\n\U000F035C  Polybar\n\U000F0327  Rofi\n\U000F18F4  Plymouth\n\uF489  Tmux') in
+    case $(menu "Use default config" $'\U000F035C  Bspwm\n\U000F030C  Sxhkd\n\U000F0567  Picom\n\U000F035C  Polybar\n\U000F0327  Rofi\n\uF489  Tmux') in
         *Bspwm*)    present_terminal nw-omarchy-refresh-bspwm ;;
         *Sxhkd*)    present_terminal nw-omarchy-refresh-sxhkd ;;
         *Picom*)    present_terminal nw-omarchy-refresh-picom ;;
         *Polybar*)  present_terminal nw-omarchy-refresh-polybar ;;
         *Rofi*)     present_terminal nw-omarchy-refresh-rofi ;;
-        *Plymouth*) present_terminal omarchy-refresh-plymouth ;;
         *Tmux*)     present_terminal omarchy-refresh-tmux ;;
         *) show_update_menu ;;
     esac
@@ -586,7 +597,7 @@ show_update_config_menu() {
 
 show_update_hardware_menu() {
     case $(menu "Restart" $'\uE638  Audio\n\uF1EB  Wi-Fi\n\U000F00AF  Bluetooth\n\U000F07F8  Trackpad') in
-        *Audio*)     present_terminal omarchy-restart-pipewire ;;
+        *Audio*)     present_terminal omarchy-restart-audio ;;
         *Wi-Fi*)     present_terminal omarchy-restart-wifi ;;
         *Bluetooth*) present_terminal omarchy-restart-bluetooth ;;
         *Trackpad*)  present_terminal omarchy-restart-trackpad ;;
@@ -596,10 +607,19 @@ show_update_hardware_menu() {
 
 show_update_password_menu() {
     case $(menu "Update Password" $'\uEB11  Drive Encryption\n\uEB11  User') in
-        *Drive*) present_terminal omarchy-drive-set-password ;;
+        *Drive*) present_terminal omarchy-drive-password ;;
         *User*)  present_terminal passwd ;;
         *) show_update_menu ;;
     esac
+}
+
+# Omarchy's tz picker is walker/portal-coupled; use our own rofi list instead.
+show_update_timezone() {
+    local tz cur
+    cur=$(timedatectl show -p Timezone --value 2>/dev/null)
+    tz=$(menu "Timezone" "$(timedatectl list-timezones)" "" "$cur")
+    [ -z "$tz" ] && { show_update_menu; return; }
+    present_terminal "sudo timedatectl set-timezone '$tz'"
 }
 
 #─── About / System ────────────────────────────────────────────────────
@@ -673,16 +693,182 @@ show_appcheck() {
     back_to show_main_menu
 }
 
+#─── Global search index ───────────────────────────────────────────────
+# The second-level entries of every top-level section as "Section › Entry"
+# lines. They sit in the root menu below the sections and Check-apps (out of
+# the initial view), so typing in the root menu can jump straight to a
+# subsection without navigating there first. run_search maps each label back
+# to the same action its submenu would run.
+search_index() {
+    cat <<'IDX'
+Learn › Keybindings
+Learn › Omarchy Manual
+Learn › Hyprland Wiki
+Learn › Arch Wiki
+Learn › Neovim
+Learn › Bash
+Trigger › Capture
+Trigger › Share
+Trigger › Screensaver
+Trigger › Nightlight
+Trigger › Idle Lock
+Trigger › Top Bar
+Trigger › Workspace Layout
+Trigger › Window Gaps
+Trigger › Laptop Display
+Trigger › Touchpad
+Trigger › Display Scaling
+Style › Theme
+Style › Font
+Style › Background
+Style › Compositor
+Style › Screensaver Config
+Style › About Config
+Setup › Audio
+Setup › Wifi
+Setup › Bluetooth
+Setup › Power Profile
+Setup › System Sleep
+Setup › Monitors
+Setup › Keybindings
+Setup › Input
+Setup › DNS
+Setup › Security
+Setup › Fingerprint
+Setup › Fido2
+Setup › Config
+Install › Package
+Install › AUR
+Install › Web App
+Install › TUI
+Install › Service
+Install › Style
+Install › Development
+Install › Editor
+Install › Terminal
+Install › AI
+Install › Windows
+Install › Gaming
+Remove › Package
+Remove › Web App
+Remove › TUI
+Remove › Development
+Remove › Preinstalls
+Remove › Theme
+Remove › Windows
+Remove › Fingerprint
+Remove › Fido2
+Update › Omarchy
+Update › Channel
+Update › Config
+Update › Extra Themes
+Update › Restart
+Update › Hardware Restart
+Update › Firmware
+Update › Password
+Update › Timezone
+Update › Time
+System › Screensaver
+System › Lock
+System › Suspend
+System › Hibernate
+System › Logout
+System › Restart
+System › Shutdown
+IDX
+}
+
+run_search() {
+    case "$1" in
+        'Learn › Keybindings')        nw-omarchy-menu-keybindings ;;
+        'Learn › Omarchy Manual')     nw-omarchy-launch-webapp "https://learn.omacom.io/2/the-omarchy-manual" ;;
+        'Learn › Hyprland Wiki')      nw-omarchy-launch-webapp "https://wiki.hypr.land/" ;;
+        'Learn › Arch Wiki')          nw-omarchy-launch-webapp "https://wiki.archlinux.org/title/Main_page" ;;
+        'Learn › Neovim')             nw-omarchy-launch-webapp "https://www.lazyvim.org/keymaps" ;;
+        'Learn › Bash')               nw-omarchy-launch-webapp "https://devhints.io/bash" ;;
+        'Trigger › Capture')          show_capture_menu ;;
+        'Trigger › Share')            show_share_menu ;;
+        'Trigger › Screensaver')      nw-omarchy-toggle-screensaver ;;
+        'Trigger › Nightlight')       nw-omarchy-toggle-nightlight ;;
+        'Trigger › Idle Lock')        nw-omarchy-toggle-idle ;;
+        'Trigger › Top Bar')          nw-omarchy-toggle-bar ;;
+        'Trigger › Workspace Layout') nw-omarchy-toggle-layout ;;
+        'Trigger › Window Gaps')      nw-omarchy-toggle-gaps ;;
+        'Trigger › Laptop Display')   nw-omarchy-monitor-internal toggle ;;
+        'Trigger › Touchpad')         nw-omarchy-toggle-touchpad ;;
+        'Trigger › Display Scaling')  nw-omarchy-cycle-scaling ;;
+        'Style › Theme')              show_theme_menu ;;
+        'Style › Font')               show_font_menu ;;
+        'Style › Background')         show_background_menu ;;
+        'Style › Compositor')         open_in_editor "$HOME/.config/picom/picom.conf" ;;
+        'Style › Screensaver Config') open_in_editor "$HOME/.config/omarchy/branding/screensaver.txt" ;;
+        'Style › About Config')       open_in_editor "$HOME/.config/omarchy/branding/about.txt" ;;
+        'Setup › Audio')              nw-omarchy-launch-audio ;;
+        'Setup › Wifi')               nw-omarchy-launch-wifi ;;
+        'Setup › Bluetooth')          nw-omarchy-launch-bluetooth ;;
+        'Setup › Power Profile')      show_setup_power_menu ;;
+        'Setup › System Sleep')       show_setup_system_menu ;;
+        'Setup › Monitors')           open_in_editor "$HOME/.config/bspwm/bspwmrc" ;;
+        'Setup › Keybindings')        open_in_editor "$HOME/.config/sxhkd/sxhkdrc" ;;
+        'Setup › Input')              open_in_editor "$HOME/.config/bspwm/bspwmrc" ;;
+        'Setup › DNS')                present_terminal omarchy-dns ;;
+        'Setup › Security')           show_setup_security_menu ;;
+        'Setup › Fingerprint')        present_terminal omarchy-setup-security-fingerprint ;;
+        'Setup › Fido2')              present_terminal omarchy-setup-security-fido2 ;;
+        'Setup › Config')             show_setup_config_menu ;;
+        'Install › Package')          terminal -e omarchy-pkg-install ;;
+        'Install › AUR')              terminal -e omarchy-pkg-aur-install ;;
+        'Install › Web App')          present_terminal omarchy-webapp-install ;;
+        'Install › TUI')              present_terminal omarchy-tui-install ;;
+        'Install › Service')          show_install_service_menu ;;
+        'Install › Style')            show_install_style_menu ;;
+        'Install › Development')      show_install_development_menu ;;
+        'Install › Editor')           show_install_editor_menu ;;
+        'Install › Terminal')         show_install_terminal_menu ;;
+        'Install › AI')               show_install_ai_menu ;;
+        'Install › Windows')          present_terminal "omarchy-windows-vm install" ;;
+        'Install › Gaming')           show_install_gaming_menu ;;
+        'Remove › Package')           terminal -e omarchy-pkg-remove ;;
+        'Remove › Web App')           present_terminal omarchy-webapp-remove ;;
+        'Remove › TUI')               present_terminal omarchy-tui-remove ;;
+        'Remove › Development')       show_remove_development_menu ;;
+        'Remove › Preinstalls')       present_terminal omarchy-remove-preinstalls ;;
+        'Remove › Theme')             present_terminal omarchy-theme-remove ;;
+        'Remove › Windows')           present_terminal "omarchy-windows-vm remove" ;;
+        'Remove › Fingerprint')       present_terminal omarchy-remove-security-fingerprint ;;
+        'Remove › Fido2')             present_terminal omarchy-remove-security-fido2 ;;
+        'Update › Omarchy')           present_terminal omarchy-update ;;
+        'Update › Channel')           show_update_channel_menu ;;
+        'Update › Config')            show_update_config_menu ;;
+        'Update › Extra Themes')      present_terminal omarchy-theme-update ;;
+        'Update › Restart')           show_update_process_menu ;;
+        'Update › Hardware Restart')  show_update_hardware_menu ;;
+        'Update › Firmware')          present_terminal omarchy-update-firmware ;;
+        'Update › Password')          show_update_password_menu ;;
+        'Update › Timezone')          show_update_timezone ;;
+        'Update › Time')              present_terminal omarchy-update-time ;;
+        'System › Screensaver')       nw-omarchy-launch-screensaver force ;;
+        'System › Lock')              nw-omarchy-lock ;;
+        'System › Suspend')           systemctl suspend ;;
+        'System › Hibernate')         systemctl hibernate ;;
+        'System › Logout')            nw-omarchy-system-logout ;;
+        'System › Restart')           nw-omarchy-system-reboot ;;
+        'System › Shutdown')          nw-omarchy-system-shutdown ;;
+    esac
+}
+
 #─── Top-level ────────────────────────────────────────────────────────
-# Sections first, then the app-check entry, then every installed app, so
-# typing in the root menu filters apps too (the merged-menu behaviour from
-# ec3ab40). Sections are matched on their exact icon+word line; anything
-# else is an app name and launches via its desktop id.
+# Sections and Check-apps fill the first 11 rows — the idle menu shows only
+# those. The search index (subsection labels) and every installed app sit
+# below, so they surface when the user types (rofi filters the whole list)
+# rather than cluttering the initial view. Sections and index labels are
+# matched on their exact line; anything else is an app name launched by its
+# desktop id.
 show_main_menu() {
     local sections apps choice id us=$'\x1f'
     sections=$'\U000F003B  Apps\n\U000F09D1  Learn\n\U000F14DE  Trigger\n\uEBCF  Style\n\uE615  Setup\n\U000F0249  Install\n\U000F0B4C  Remove\n\uF021  Update\n\uEA74  About\n\uF011  System'
     apps=$(list_desktop_apps | sort -t"$us" -k1,1f -u | cut -d"$us" -f1)
-    choice=$(menu "Go" "$(printf '%s\n%s\n%s' "$sections" $'\U000F002  Check apps' "$apps")")
+    choice=$(menu "Go" "$(printf '%s\n%s\n%s\n%s' "$sections" $'\U000F002  Check apps' "$(search_index)" "$apps")" "" "" 11)
     [ -z "$choice" ] && return 0
     case "$choice" in
         $'\U000F003B  Apps')      go_to_menu apps ;;
@@ -696,6 +882,7 @@ show_main_menu() {
         $'\uEA74  About')         show_about ;;
         $'\uF011  System')        show_system_menu ;;
         $'\U000F002  Check apps') show_appcheck ;;
+        *" › "*)               run_search "$choice" ;;
         *)
             id=$(list_desktop_apps | awk -F"$us" -v n="$choice" '$1 == n { print $2; exit }')
             [ -n "$id" ] && gtk-launch "$id"
