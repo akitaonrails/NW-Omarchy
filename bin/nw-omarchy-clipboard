@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# nw-omarchy-clipboard — omarchy's universal clipboard chords on X11.
+#
+# Parity with omarchy4's Hyprland bindings (default/hypr/bindings/clipboard.lua):
+#   super + c  → universal copy   (ctrl+c;  ctrl+shift+c in terminals)
+#   super + v  → universal paste  (ctrl+v;  ctrl+shift+v in terminals)
+#   super + x  → universal cut    (ctrl+x)
+#
+# The chord is synthesised with ydotool (uinput), not xdotool/XTest: the user
+# is still physically holding super when sxhkd fires, and XTest's synthetic
+# events merge with the live modifier state so apps see super+ctrl+v instead
+# of ctrl+v (see docs/clipboard.md for the five failed XTest attempts).
+# ydotool feeds a separate virtual kernel device, so its modifiers should not
+# merge with the physical keyboard's held super.
+
+set -euo pipefail
+
+mode="${1:-paste}"
+
+# Terminal detection by the focused window's WM_CLASS, mirroring omarchy's
+# `terminal` tag check (nw-omarchy launches terminals with that class).
+cls=$(xdotool getactivewindow getwindowclassname 2>/dev/null || true)
+term=0
+case "$cls" in
+    *terminal*|*Terminal*|*alacritty*|*Alacritty*) term=1 ;;
+esac
+
+# evdev keycodes: ctrl=29 shift=42 x=45 c=46 v=47
+case "$mode" in
+    copy)  code=46 ;;
+    paste) code=47 ;;
+    cut)   code=45 ;;
+    *) echo "usage: nw-omarchy-clipboard copy|paste|cut" >&2; exit 2 ;;
+esac
+
+mods=(29)
+[ "$term" -eq 1 ] && mods+=(42)
+
+# Down-modifiers, tap the key, up-modifiers (LIFO).
+args=()
+for m in "${mods[@]}"; do args+=("$m:1"); done
+args+=("$code:1" "$code:0")
+for ((i = ${#mods[@]} - 1; i >= 0; i--)); do args+=("${mods[$i]}:0"); done
+
+if ! pgrep -x ydotoold >/dev/null 2>&1; then
+    notify-send -u low "Clipboard chords need ydotoold" \
+        "Start it with: sudo ydotoold" 2>/dev/null || true
+    exit 1
+fi
+
+ydotool key "${args[@]}"

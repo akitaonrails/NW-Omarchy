@@ -128,7 +128,13 @@ done
 
 [ -z "$output" ] && { notify-send -u low "No bindings found in sxhkdrc"; exit 0; }
 
+# One -theme-str per quoted property: rofi's theme-str matching is greedy
+# over quoted strings, and a single str with multiple properties can silently
+# drop later ones. NO -no-fixed-num-lines here — it expands the list to fit
+# ALL entries (~100 rows), which runs off the bottom of the screen; the
+# fixed 14-line listview scrolls instead.
 echo -n "$output" | rofi -dmenu -i -p "Keybindings…" \
-    -theme-str 'window { width: 1100px; } listview { lines: 16; } * { font: "JetBrainsMono Nerd Font Mono 16"; }' \
-    -no-fixed-num-lines \
+    -theme-str 'window { width: 1100px; }' \
+    -theme-str 'listview { lines: 14; }' \
+    -theme-str '* { font: "JetBrainsMono Nerd Font Mono 15"; }' \
     >/dev/null

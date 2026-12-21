@@ -158,12 +158,22 @@ super + k
 super + slash
     nw-omarchy-launcher-websearch
 
+#─── universal clipboard (parity: omarchy4 super+c/v/x) ──────────────
+# Copy — ctrl+c (ctrl+shift+c in terminals)
+super + c
+    nw-omarchy-clipboard copy
+# Paste — ctrl+v (ctrl+shift+v in terminals)
+super + v
+    nw-omarchy-clipboard paste
+# Cut — ctrl+x
+super + x
+    nw-omarchy-clipboard cut
+
 #─── clipboard history (rofi-backed; CM_LAUNCHER=rofi set in bspwmrc) ──
-# NOTE: omarchy's super+c / super+v / super+x universal copy/paste/cut
-# bindings are NOT ported. On X11 we couldn't reliably synthesise the
-# ctrl+v / ctrl+Insert chord while the user was still physically
-# holding super — see docs/clipboard.md for the full story. Use the
-# native ctrl+c / ctrl+v / ctrl+x in apps; super+ctrl+v opens history.
+# History is separate from the universal chords above: super+ctrl+v opens
+# the clipmenu picker. The super+c/v/x chords are synthesised through
+# ydotool (uinput) because XTest events merge with the physically-held
+# super key — see docs/clipboard.md.
 super + ctrl + v
     clipmenu
 

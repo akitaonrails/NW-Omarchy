@@ -174,6 +174,14 @@ if command -v clipmenud >/dev/null 2>&1; then
     clipmenud >/dev/null 2>&1 &
 fi
 
+# ydotoold — uinput daemon that serves the super+c/v/x universal-clipboard
+# chords (see nw-omarchy-clipboard + docs/clipboard.md). Needs root to write
+# /dev/uinput; started via sudo -n so a session with no passwordless sudo
+# simply skips it (the chords then notify-send an error instead of dying).
+if command -v ydotoold >/dev/null 2>&1 && ! pgrep -x ydotoold >/dev/null 2>&1; then
+    sudo -n ydotoold >/dev/null 2>&1 &
+fi
+
 # Dunst theme-watcher: signals dunst to restart whenever omarchy-theme-set
 # rewrites ~/.local/state/omarchy/current/theme.name. Lets notifications repaint
 # on theme change without touching the user's omarchy theme-set hook.

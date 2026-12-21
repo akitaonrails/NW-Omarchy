@@ -1,0 +1,1859 @@
+#!/usr/bin/env python3
+"""nw-omarchy-panel — Omarchy-style top-bar popups for the bspwm/X11 stack.
+
+Recreates Omarchy 4's quickshell bar panels (power/battery, network, audio,
+bluetooth, clock) as GTK3 windows, since quickshell needs Wayland. Polybar
+fires this on left-click of a bar module; the panel opens under the clicked
+icon (mouse position is read at click time) and closes on focus-out, Escape,
+or a second click on the same module (toggle via pidfile).
+
+Panels read their palette from the active omarchy theme's colors.toml, so a
+theme change restyles them. Layouts follow the quickshell sources in
+/usr/share/omarchy/shell/plugins/panels/*: 380px-wide popups, monospace font,
+rounded cards with a hairline border, section headers in dim caps, rows that
+highlight on hover. Data comes from the omarchy-*-status helpers where they
+exist, nmcli/pactl/bluetoothctl/sysfs otherwise.
+"""
+
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
+
+PANEL_CLASS = "nw-omarchy-panel"
+STATE_DIR = os.path.expanduser("~/.local/state/nw-omarchy")
+RUN_DIR = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+BAR_HEIGHT = 30          # polybar [bar/main] height
+PANEL_GAP = 8            # gap between bar bottom and popup top
+MONO = "JetBrainsMono Nerd Font Mono"
+
+# ─────────────────────────── theme ────────────────────────────────────────
+
+
+def theme_colors():
+    """Read the active omarchy theme palette; fall back to omarchy defaults."""
+    c = {
+        "background": "#000000", "foreground": "#ffffff", "accent": "#8d8d8d",
+        "muted": "#7a7a7a", "lighter_background": "#1a1a1a",
+        "red": "#a4a4a4", "green": "#b6b6b6", "yellow": "#cecece",
+    }
+    path = os.path.expanduser("~/.local/state/omarchy/current/theme/colors.toml")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    k, v = k.strip().strip('"'), v.strip().strip('"')
+                    if k in c and v.startswith("#"):
+                        c[k] = v
+    except OSError:
+        pass
+    return c
+
+
+def rgba(hex_color, alpha=1.0):
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def darker(hex_color, factor=1.5):
+    h = hex_color.lstrip("#")
+    return "#" + "".join(
+        f"{int(max(0, min(255, int(h[i:i+2], 16) / factor))):02x}"
+        for i in (0, 2, 4))
+
+
+def hexrgb(hex_color):
+    h = hex_color.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) / 255 for i in (0, 2, 4))
+
+
+# ─────────────────────────── shell helpers ────────────────────────────────
+
+
+def sh(*args, stdin=None, timeout=10):
+    """Run a command, return (ok, stdout). Never raises; stderr is dropped."""
+    try:
+        p = subprocess.run(args, capture_output=True, text=True,
+                           input=stdin, timeout=timeout)
+        return p.returncode == 0, p.stdout
+    except (subprocess.TimeoutExpired, OSError):
+        return False, ""
+
+
+def sh_lines(*args, **kw):
+    ok, out = sh(*args, **kw)
+    return [l for l in out.splitlines() if l.strip()] if ok else []
+
+
+def spawn(cmd):
+    """Fire-and-forget a command in its own session."""
+    subprocess.Popen(["setsid"] + cmd, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+
+
+def spawn_stdin(cmd, data):
+    """Fire-and-forget a command, feeding it stdin (passwords)."""
+    p = subprocess.Popen(["setsid"] + cmd, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, stdin=subprocess.PIPE)
+    try:
+        p.stdin.write(data.encode())
+        p.stdin.close()
+    except OSError:
+        pass
+
+
+def copy_to_clipboard(text):
+    sh("xclip", "-selection", "clipboard", stdin=text)
+
+
+def mouse_pos():
+    ok, out = sh("xdotool", "getmouselocation", "--shell")
+    pos = {}
+    for line in out.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            try:
+                pos[k] = int(v)
+            except ValueError:
+                pass
+    return pos.get("X", 100), pos.get("Y", 0)
+
+
+def human_bytes(n):
+    n = float(n)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024
+    return f"{n:.1f}TB"
+
+
+# ─────────────────────────── widget helpers ───────────────────────────────
+
+
+def label(text="", css=""):
+    w = Gtk.Label(label=text)
+    if css:
+        w.get_style_context().add_class(css)
+    w.set_xalign(0)
+    return w
+
+
+def name_label(text="", css="", chars=26):
+    """Label for device/SSID/app names: ellipsizes instead of widening the
+    panel. A long name packed with default settings grows the window's
+    natural width past WIDTH, which used to push right-side panels off the
+    screen edge."""
+    w = label(text, css)
+    w.set_ellipsize(Pango.EllipsizeMode.END)
+    w.set_max_width_chars(chars)
+    return w
+
+
+def header(text):
+    w = label(text.upper(), "section-header")
+    w.set_halign(Gtk.Align.START)
+    return w
+
+
+def separator():
+    w = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+    w.get_style_context().add_class("panel-sep")
+    return w
+
+
+class HoverRow(Gtk.EventBox):
+    """A clickable list row with omarchy's hover fill (fg @ 8%)."""
+
+    def __init__(self, on_click=None, on_right_click=None, css="row"):
+        super().__init__()
+        self._click = on_click
+        self._right = on_right_click
+        ctx = self.get_style_context()
+        ctx.add_class(css)
+        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.connect("button-press-event", self._pressed)
+
+    def _pressed(self, _w, ev):
+        if ev.button == 1 and self._click:
+            self._click()
+            return True
+        if ev.button == 3 and self._right:
+            self._right()
+            return True
+        return False
+
+    def set_selected(self, selected):
+        ctx = self.get_style_context()
+        if selected:
+            ctx.add_class("selected")
+        else:
+            ctx.remove_class("selected")
+
+
+def clear_box(box):
+    for child in box.get_children():
+        box.remove(child)
+        child.destroy()
+
+
+# ─────────────────────────── panel base ───────────────────────────────────
+
+
+class Panel(Gtk.Window):
+    NAME = "panel"
+    WIDTH = 380            # quickshell Style.space(380)
+    REFRESH_MS = 5000
+
+    def __init__(self):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.set_title(PANEL_CLASS)
+        self.set_name(PANEL_CLASS)
+        self.get_style_context().add_class(PANEL_CLASS)
+        self.set_decorated(False)
+        self.set_resizable(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_keep_above(True)
+        self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+        self.set_default_size(self.WIDTH, -1)
+        vis = self.get_screen().get_rgba_visual()
+        if vis:
+            self.set_visual(vis)
+        self.connect("focus-out-event", lambda *_: (self._quit(), False)[1])
+        self.connect("destroy", lambda *_: self._quit())
+        self.connect("key-press-event", self._key)
+        self._c = theme_colors()
+        self._build()
+        self._placed_w = None
+        self.connect("configure-event", self._on_configure)
+        self._place()
+        self.show_all()
+        self._refresh()
+        GLib.timeout_add(self.REFRESH_MS, self._tick)
+
+    def _dbg(self, msg):
+        if os.environ.get("NW_PANEL_DEBUG"):
+            print(msg, file=sys.stderr, flush=True)
+
+    def _on_configure(self, _widget, event):
+        """Re-place when the WM tells us the window's true size.
+
+        The first _place() runs before the window is allocated, and a fixed
+        delay isn't enough either — bspwm's ConfigureNotify (the event that
+        carries the real width) can land well after mapping, because the
+        content's natural width can exceed set_default_size."""
+        self._dbg(f"configure: {event.width}x{event.height} at {event.x},{event.y}")
+        if event.width and event.width != self._placed_w:
+            self._placed_w = event.width
+            self._place(event.width)
+        return False
+
+    # -- lifecycle ---------------------------------------------------------
+    def _quit(self):
+        Gtk.main_quit()
+
+    def _key(self, _w, ev):
+        if ev.keyval == Gdk.KEY_Escape:
+            self._quit()
+            return True
+        return False
+
+    def _tick(self):
+        try:
+            self._refresh()
+        except Exception:
+            pass
+        return True
+
+    def _refresh(self):
+        pass
+
+    def _place(self, w=None):
+        """Position under the clicked bar module, clamped to the screen.
+
+        set_default_size is only a default: wide content (stats grids, month
+        grids, long device names) grows the window past WIDTH, and clamping
+        on WIDTH alone let the right edge hang off a 1920 screen. The
+        configure-event handler passes the WM-reported width — widget
+        allocation lags behind the resize, so get_allocated_width() is not
+        trustworthy here."""
+        mx, _my = mouse_pos()
+        monitor = Gdk.Display.get_default().get_monitor(0)
+        sw = monitor.get_geometry().width if monitor else 1920
+        if not w:
+            try:
+                w = self.get_allocated_width()
+            except Exception:
+                w = 0
+        w = max(w or 0, self.WIDTH)
+        x = max(8, min(mx - w // 2, sw - w - 8))
+        self._dbg(f"_place: mouse={mx} w={w} -> x={x}")
+        self.move(x, BAR_HEIGHT + PANEL_GAP)
+
+    def make_root(self):
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root.get_style_context().add_class("panel-root")
+        self.add(root)
+        return root
+
+
+def body_scrolled(root, max_h=400):
+    """A scrolling region for long lists, styled transparent."""
+    sw = Gtk.ScrolledWindow()
+    sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    sw.set_max_content_height(max_h)
+    root.pack_start(sw, False, False, 0)
+    return sw
+
+
+def fit_scroller(sw, min_h=96):
+    """Pin the scroller's request height to its content (clamped).
+
+    This GTK build reports a ScrolledWindow's natural height as ~46px no
+    matter what's inside — max_content_height caps the request but never
+    raises it — so the window sized to hero+46px and clipped the list at
+    its bottom edge. Setting an explicit request height after each rebuild
+    is what actually makes the window grow to show the list."""
+    child = sw.get_child()
+    nat = 0
+    if child is not None:
+        try:
+            nat = child.get_preferred_height()[1]
+        except Exception:
+            nat = 0
+    max_h = sw.get_max_content_height() or 400
+    sw.set_size_request(-1, max(min_h, min(nat, max_h)))
+
+
+# ─────────────────────────── power panel ──────────────────────────────────
+# Omarchy 4 plugins/panels/power: battery hero + stats + hourly 24h history
+# chart + charge-limit + power-profile switcher.
+
+USAGE_FILE = os.path.join(STATE_DIR, "power-usage.json")
+PROFILE_ICONS = {"power-saver": "󰌪", "balanced": "󰊚", "performance": "󰓅"}
+DISCHARGE_RAMP = ["󰁺", "󰁻", "󰁼", "󰁽", "󰁾", "󰁿", "󰂀", "󰂁", "󰂂", "󰁹"]
+
+
+def battery_status():
+    """Current battery state: omarchy-battery-status --shell, sysfs fallback."""
+    d = {}
+    ok, out = sh("omarchy-battery-status", "--shell")
+    if ok:
+        for line in out.splitlines():
+            if "\t" in line:
+                k, v = line.split("\t", 1)
+                d[k.strip()] = v.strip()
+    if "percentage" not in d:  # fallback: sysfs
+        try:
+            with open("/sys/class/power_supply/BAT0/capacity") as f:
+                d["percentage"] = f.read().strip() + "%"
+            with open("/sys/class/power_supply/BAT0/status") as f:
+                d["state"] = f.read().strip().lower()
+        except OSError:
+            pass
+    return d
+
+
+def screen_on():
+    """X11 DPMS state — the X11 stand-in for quickshell's idle screenOn."""
+    ok, out = sh("xset", "q")
+    return "Monitor is On" in out if ok else True
+
+
+def record_usage(hours, held, now, max_gap=90):
+    """Port of BatteryModel.recordUsage: hourly screen/plugged/used/level."""
+    current = now["at"] - now["at"] % 3600
+    oldest = current - 23 * 3600
+    nxt = {int(k): v for k, v in hours.items() if oldest <= int(k) <= current}
+    slept = bool(held and now["at"] - held["at"] > max_gap)
+    plugged = bool(held and held["plugged"] and (not slept or now["plugged"]))
+    son = bool(held and held["screenOn"] and not slept)
+    if plugged or son:
+        t = max(held["at"], oldest)
+        while t < now["at"]:
+            start = t - t % 3600
+            end = min(start + 3600, now["at"])
+            hour = nxt.get(start, {"screen": 0, "plugged": 0})
+            nxt[start] = {
+                "screen": hour.get("screen", 0) + (end - t if son else 0),
+                "plugged": hour.get("plugged", 0) + (end - t if plugged else 0),
+                "used": hour.get("used", 0),
+                "level": hour.get("level"),
+            }
+            t = end
+    last = nxt.get(current, {"screen": 0, "plugged": 0})
+    drop = 0
+    if held and held["at"] >= oldest:
+        drop = max(0, (held.get("level") or 0) - now["level"])
+    nxt[current] = {
+        "screen": last.get("screen", 0),
+        "plugged": last.get("plugged", 0),
+        "used": last.get("used", 0) + drop,
+        "level": now["level"],
+    }
+    return nxt
+
+
+def load_usage():
+    try:
+        with open(USAGE_FILE) as f:
+            data = json.load(f)
+        return data.get("hours", {}), data.get("held")
+    except (OSError, ValueError):
+        return {}, None
+
+
+def save_usage(hours, held):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    try:
+        with open(USAGE_FILE, "w") as f:
+            json.dump({"hours": hours, "held": held}, f)
+    except OSError:
+        pass
+
+
+class PowerPanel(Panel):
+    NAME = "power"
+    REFRESH_MS = 5000
+
+    def _build(self):
+        root = self.make_root()
+
+        # Hero: icon ramp + Battery/status | big percent
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        self.hero_icon = label("", "hero-icon")
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        col.pack_start(label("Battery", "hero-title"), False, False, 0)
+        self.hero_status = label("", "hero-status")
+        col.pack_start(self.hero_status, False, False, 0)
+        self.hero_pct = label("", "hero-pct")
+        self.hero_pct.set_halign(Gtk.Align.END)
+        hero.pack_start(self.hero_icon, False, False, 0)
+        hero.pack_start(col, True, True, 0)
+        hero.pack_end(self.hero_pct, False, False, 0)
+        root.pack_start(hero, False, False, 0)
+
+        # Charge progress bar
+        self.bar = Gtk.ProgressBar()
+        self.bar.set_show_text(False)
+        self.bar.get_style_context().add_class("charge-bar")
+        root.pack_start(self.bar, False, False, 8)
+
+        # Stats: (size, time-left) / (health, state)
+        grid = Gtk.Grid()
+        grid.set_column_spacing(20)
+        grid.set_row_spacing(4)
+        self.stats = {}
+        for row, pairs in enumerate((
+                (("Battery size", "size"), ("Time left", "time")),
+                (("Battery health", "health"), ("Battery state", "state")))):
+            for col, (lk, key) in enumerate(pairs):
+                lk_w = label(lk, "stat-label")
+                v_w = label("--", "stat-value")
+                v_w.set_halign(Gtk.Align.END)
+                v_w.set_hexpand(True)
+                grid.attach(lk_w, col * 2, row, 1, 1)
+                grid.attach(v_w, col * 2 + 1, row, 1, 1)
+                self.stats[key] = v_w
+        root.pack_start(grid, False, False, 0)
+
+        root.pack_start(separator(), False, False, 10)
+
+        # Battery history: 24 hourly columns
+        root.pack_start(header("Battery history"), False, False, 0)
+        self.chart = Gtk.DrawingArea()
+        self.chart.set_size_request(-1, 46)
+        self.chart.connect("draw", self._draw_chart)
+        root.pack_start(self.chart, False, False, 4)
+        hist = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=20)
+        self.chart_screen = label("", "stat-value")
+        self.chart_used = label("", "stat-value")
+        for lk, w in (("Screen on", self.chart_screen),
+                      ("Battery used", self.chart_used)):
+            pair = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            pair.pack_start(label(lk, "stat-label"), False, False, 0)
+            pair.pack_start(w, False, False, 0)
+            hist.pack_start(pair, True, True, 0)
+        root.pack_start(hist, False, False, 4)
+
+        # Battery saver (charge limit), shown when supported
+        root.pack_start(separator(), False, False, 10)
+        self.saver_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root.pack_start(self.saver_box, False, False, 0)
+        self.saver_box.pack_start(header("Battery saver"), False, False, 0)
+        lim_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.lim_label = label("Charge limit", "stat-label")
+        self.lim_switch = Gtk.Switch()
+        self.lim_switch.set_valign(Gtk.Align.CENTER)
+        self.lim_switch.connect("state-set", self._toggle_limit)
+        lim_row.pack_start(self.lim_label, True, True, 0)
+        lim_row.pack_end(self.lim_switch, False, False, 0)
+        self.saver_box.pack_start(lim_row, False, False, 0)
+        once_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        once_row.pack_start(label("Top up to full once", "stat-label-italic"),
+                            True, True, 0)
+        self.once_switch = Gtk.Switch()
+        self.once_switch.set_valign(Gtk.Align.CENTER)
+        self.once_switch.connect("state-set", self._toggle_once)
+        once_row.pack_end(self.once_switch, False, False, 0)
+        self.saver_box.pack_start(once_row, False, False, 4)
+
+        root.pack_start(separator(), False, False, 10)
+
+        # Power profile switcher
+        root.pack_start(header("Power profile"), False, False, 0)
+        prof_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.prof_btns = {}
+        for pid in ("power-saver", "balanced", "performance"):
+            btn = Gtk.Button()
+            btn.get_style_context().add_class("profile-btn")
+            inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            inner.set_halign(Gtk.Align.CENTER)
+            ic = label(PROFILE_ICONS.get(pid, "󰑹"), "profile-icon")
+            ic.set_halign(Gtk.Align.CENTER)
+            nm = label(pid, "profile-name")
+            nm.set_halign(Gtk.Align.CENTER)
+            inner.pack_start(ic, False, False, 0)
+            inner.pack_start(nm, False, False, 0)
+            btn.add(inner)
+            btn.connect("clicked", self._set_profile, pid)
+            self.prof_btns[pid] = (btn, nm)
+            prof_row.pack_start(btn, True, True, 0)
+        root.pack_start(prof_row, False, False, 4)
+        self._profiles = {}
+
+    # -- interactions ------------------------------------------------------
+    def _set_profile(self, _btn, pid):
+        spawn(["omarchy-powerprofiles-set", "autodetect", pid])
+        GLib.timeout_add(400, lambda: (self._refresh(), False)[1])
+
+    def _toggle_limit(self, _sw, state):
+        spawn(["omarchy-battery-limit", "on" if state else "off"])
+        GLib.timeout_add(600, lambda: (self._refresh(), False)[1])
+        return True
+
+    def _toggle_once(self, _sw, state):
+        spawn(["omarchy-battery-limit", "once" if state else "on"])
+        GLib.timeout_add(600, lambda: (self._refresh(), False)[1])
+        return True
+
+    # -- chart ---------------------------------------------------------------
+    def _draw_chart(self, area, cr):
+        w = area.get_allocated_width()
+        h = area.get_allocated_height()
+        hours = getattr(self, "_hours", {})
+        acc = hexrgb(self._c["accent"])
+        fg = hexrgb(self._c["foreground"])
+        bar_h, strip_h, gap = min(36.0, h - 6.0), 3.0, 3.0
+        n = 24
+        slot = w / n
+        bw = max(2.0, slot - 1.0)
+        now_hour = int(time.time()) // 3600 * 3600 - 23 * 3600
+        # collect measured levels, then interpolate the gaps
+        levels = {}
+        for i in range(n):
+            lvl = hours.get(str(now_hour + i * 3600), {}).get("level")
+            if lvl is not None:
+                levels[i] = lvl
+        keys = sorted(levels)
+        for i in range(n):
+            hour = hours.get(str(now_hour + i * 3600), {})
+            measured = i in levels
+            lvl = levels.get(i)
+            if lvl is None and keys:
+                prev = max((k for k in keys if k < i), default=None)
+                nxt = min((k for k in keys if k > i), default=None)
+                if prev is not None and nxt is not None:
+                    lvl = levels[prev] + (levels[nxt] - levels[prev]) * (
+                        (i - prev) / (nxt - prev))
+                elif prev is not None:
+                    lvl = levels[prev]
+                elif nxt is not None:
+                    lvl = levels[nxt]
+            x = i * slot
+            if lvl is not None and lvl >= 0:
+                bh = bar_h * max(0.04, min(1.0, lvl / 100.0))
+                cr.set_source_rgba(fg[0], fg[1], fg[2],
+                                   0.9 if measured else 0.3)
+                cr.rectangle(x, bar_h - bh, bw, bh)
+                cr.fill()
+            # bottom strip: plugged-in fraction of the hour
+            y = bar_h + gap
+            cr.set_source_rgba(fg[0], fg[1], fg[2], 0.12)
+            cr.rectangle(x, y, bw, strip_h)
+            cr.fill()
+            pf = min(1.0, hour.get("plugged", 0) / 3600.0)
+            if pf > 0:
+                cr.set_source_rgba(acc[0], acc[1], acc[2], 0.9)
+                cr.rectangle(x, y, bw * pf, strip_h)
+                cr.fill()
+
+    def _fmt_dur(self, secs):
+        secs = int(secs)
+        h, m = secs // 3600, (secs % 3600) // 60
+        if h and m:
+            return f"{h}h {m}m"
+        return f"{h}h" if h else f"{m}m"
+
+    # -- refresh ---------------------------------------------------------------
+    def _refresh(self):
+        s = battery_status()
+        pct_s = s.get("percentage", "").rstrip("%")
+        try:
+            pct = int(pct_s)
+        except ValueError:
+            pct = 0
+        state = s.get("state", "").lower()
+        self.bar.set_fraction(pct / 100.0)
+
+        charging = state == "charging"
+        holding = state in ("pending-charge", "threshold")
+        full = state in ("fully-charged", "full")
+        if full:
+            status_text, icon = "FULLY CHARGED", "󰂅"
+        elif holding:
+            end = s.get("limit_end", "")
+            status_text = f"HOLDING AT {end}%" if end else "THRESHOLD"
+            icon = "󰢟"
+        elif charging:
+            status_text, icon = "CHARGING", "󰂄"
+        elif state == "discharging":
+            status_text, icon = "ON BATTERY", "󰂃"
+        else:
+            status_text, icon = (state.upper() or "UNKNOWN"), "󰂑"
+        if not full and not charging and not holding and state == "discharging":
+            icon = DISCHARGE_RAMP[max(0, min(9, pct // 10))]
+        self.hero_icon.set_markup(f"<span size='22000'>{icon}</span>")
+        self.hero_status.set_text(status_text)
+        self.hero_pct.set_markup(
+            f"<span size='20000' weight='bold'>{pct_s or '--'}%</span>")
+
+        self.stats["size"].set_text(s.get("size") or "--")
+        self.stats["health"].set_text(s.get("health") or "--")
+        t = s.get("time", "")
+        if t:
+            self.stats["time"].set_text(self._pretty_time(t) or "-")
+        else:
+            self.stats["time"].set_text("-")
+        rate = s.get("rate", "")
+        if full:
+            self.stats["state"].set_text("-")
+        elif holding:
+            self.stats["state"].set_text("Holding")
+        elif rate:
+            self.stats["state"].set_text(
+                f"{'Charging' if charging else 'Discharging'} · {rate}")
+        else:
+            self.stats["state"].set_text(
+                "Charging" if charging else "Discharging")
+
+        # charge limit section
+        limit_supported = s.get("limit_supported") == "1"
+        self.saver_box.set_visible(limit_supported)
+        if limit_supported:
+            limit_on = s.get("limit_state") in ("on", "once")
+            end = s.get("limit_end", "80")
+            self.lim_label.set_text(f"Charge to only {end}%")
+            self.lim_switch.set_active(limit_on)
+            self.once_switch.set_active(s.get("limit_state") == "once")
+
+        # power profiles
+        profiles = {}
+        for line in sh_lines("omarchy-powerprofiles-list", "--active-state"):
+            parts = line.split("\t")
+            if len(parts) == 2:
+                profiles[parts[0]] = parts[1] == "1"
+        if profiles:
+            self._profiles = profiles
+        for pid, (btn, nm) in self.prof_btns.items():
+            ctx = btn.get_style_context()
+            if self._profiles.get(pid):
+                ctx.add_class("selected")
+            else:
+                ctx.remove_class("selected")
+            nm.set_text(pid.replace("-", "-"))
+
+        # usage history (hourly tallies, same shape as quickshell's service)
+        hours, held = load_usage()
+        now = {"at": int(time.time()),
+               "plugged": state != "discharging",
+               "screenOn": screen_on(), "level": pct}
+        if held:
+            hours = record_usage(hours, held, now)
+        save_usage(hours, now)
+        self._hours = hours
+        self.chart.queue_draw()
+        cur = int(time.time()) // 3600 * 3600
+        win = [hours.get(str(cur - i * 3600), {}) for i in range(24)]
+        self.chart_screen.set_text(self._fmt_dur(
+            sum(h.get("screen", 0) for h in win)))
+        self.chart_used.set_text(
+            f"{round(sum(h.get('used', 0) for h in win))}%")
+        return False
+
+    @staticmethod
+    def _pretty_time(t):
+        t = (t or "").strip()
+        if not t or t.lower() == "unknown":
+            return ""
+        m = re.match(r"^(\d+):(\d\d):(\d\d)$", t)
+        if m:
+            h, mi = int(m.group(1)), int(m.group(2))
+            return f"{h}h {mi}m" if h else f"{mi}m"
+        return t
+
+
+# ─────────────────────────── network panel ────────────────────────────────
+
+WIFI_RAMP = [(25, "󰤯"), (50, "󰤟"), (75, "󰤢"), (101, "󰤨")]
+
+
+def wifi_icon(sig):
+    for cut, ic in WIFI_RAMP:
+        if sig < cut:
+            return ic
+    return "󰤨"
+
+
+def dns_current():
+    try:
+        with open("/etc/resolv.conf") as f:
+            txt = f.read()
+    except OSError:
+        return "DHCP"
+    if "1.1.1.1" in txt:
+        return "Cloudflare"
+    if "8.8.8.8" in txt or "8.8.4.4" in txt:
+        return "Google"
+    return "DHCP"
+
+
+class NetworkPanel(Panel):
+    NAME = "network"
+    REFRESH_MS = 5000
+
+    def _build(self):
+        root = self.make_root()
+
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        self.hero_icon = label("", "hero-icon")
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.hero_title = label("", "hero-title")
+        self.hero_caption = label("", "hero-status")
+        col.pack_start(self.hero_title, False, False, 0)
+        col.pack_start(self.hero_caption, False, False, 0)
+        hero.pack_start(self.hero_icon, False, False, 0)
+        hero.pack_start(col, True, True, 0)
+        root.pack_start(hero, False, False, 0)
+
+        root.pack_start(separator(), False, False, 10)
+
+        # Details grid — click a value to copy it
+        self.det = Gtk.Grid()
+        self.det.set_column_spacing(20)
+        self.det.set_row_spacing(4)
+        self.det_cells = {}
+        for row, pairs in enumerate((
+                (("Ping", "ping"), ("IP Address", "ip")),
+                (("Downloaded", "rx"), ("Gateway", "gw")),
+                (("Uploaded", "tx"), ("", "blank")))):
+            for col, (lk, key) in enumerate(pairs):
+                if not key or key == "blank":
+                    continue
+                cell = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                cell.pack_start(label(lk, "stat-label"), False, False, 0)
+                v = label("--", "stat-value")
+                v.set_hexpand(True)
+                v.set_halign(Gtk.Align.END)
+                eb = Gtk.EventBox()
+                eb.add(v)
+                eb.get_style_context().add_class("copy-row")
+                eb.connect("button-press-event",
+                           lambda _w, _e, k=key: self._copy(k))
+                cell.pack_start(eb, True, True, 0)
+                self.det.attach(cell, col * 2, row, 1, 1)
+                self.det_cells[key] = v
+        root.pack_start(self.det, False, False, 0)
+
+        root.pack_start(separator(), False, False, 10)
+
+        # Band section (only when the radio has bands to pin)
+        self.band_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.band_box.pack_start(header("Wi-Fi band"), False, False, 0)
+        self.band_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.band_box.pack_start(self.band_row, False, False, 0)
+        root.pack_start(self.band_box, False, False, 0)
+
+        root.pack_start(separator(), False, False, 10)
+
+        # DNS provider pills
+        self.dns_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.dns_box.pack_start(header("DNS provider"), False, False, 0)
+        dns_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.dns_btns = {}
+        for prov in ("DHCP", "Cloudflare", "Google"):
+            btn = Gtk.Button(label=prov)
+            btn.get_style_context().add_class("pill-btn")
+            btn.connect("clicked", self._set_dns, prov)
+            self.dns_btns[prov] = btn
+            dns_row.pack_start(btn, True, True, 0)
+        self.dns_box.pack_start(dns_row, False, False, 0)
+        root.pack_start(self.dns_box, False, False, 0)
+
+        root.pack_start(separator(), False, False, 10)
+
+        # Network list
+        self.list_sig = None
+        self.prompt_ssid = None
+        self._nets = {}
+        self._known = set()
+        self.scroller = body_scrolled(root, 360)
+        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.scroller.add(self.list_box)
+
+    # -- interactions ------------------------------------------------------
+    def _copy(self, key):
+        val = self.det_cells[key].get_text()
+        if val and val != "--":
+            copy_to_clipboard(val)
+
+    def _set_dns(self, _btn, prov):
+        spawn(["omarchy-dns", prov])
+        GLib.timeout_add(1200, lambda: (self._refresh(), False)[1])
+
+    def _set_band(self, val):
+        spawn(["omarchy-network-band", val])
+        GLib.timeout_add(1200, lambda: (self._refresh(), False)[1])
+
+    def _disconnect(self):
+        spawn(["omarchy-network-wifi", "disconnect"])
+        GLib.timeout_add(800, lambda: (self._refresh(), False)[1])
+
+    def _forget(self, ssid):
+        spawn(["omarchy-network-wifi", "forget", ssid])
+        GLib.timeout_add(800, lambda: (self._refresh(), False)[1])
+
+    def _connect(self, ssid, password=None):
+        cmd = ["omarchy-network-wifi", "connect", ssid]
+        if password is not None:
+            spawn_stdin(cmd + ["--password-stdin"], password + "\n")
+        else:
+            spawn(cmd)
+        GLib.timeout_add(1500, lambda: (self._refresh(), False)[1])
+
+    # -- data -----------------------------------------------------------------
+    def _read_status(self):
+        ok, out = sh("omarchy-network-status", "--verbose")
+        d = {}
+        if ok:
+            for line in out.splitlines():
+                if "\t" in line:
+                    k, v = line.split("\t", 1)
+                    d[k.strip()] = v.strip()
+        return d
+
+    def _read_list(self):
+        lines = sh_lines("nmcli", "-t", "-g", "SSID,ACTIVE,SIGNAL,SECURITY",
+                         "device", "wifi", "list")
+        nets = {}
+        for line in lines:
+            parts = line.rsplit(":", 3)  # SSID may contain colons
+            if len(parts) != 4:
+                continue
+            ssid, active, sig, sec = parts
+            if not ssid:
+                continue
+            try:
+                sig = int(sig)
+            except ValueError:
+                sig = 0
+            prev = nets.get(ssid)
+            rec = {"ssid": ssid, "active": active == "yes", "signal": sig,
+                   "secured": bool(sec) and sec != "--"}
+            if prev is None or (rec["active"], rec["signal"]) > \
+                    (prev["active"], prev["signal"]):
+                nets[ssid] = rec
+        known = set()
+        for line in sh_lines("nmcli", "-t", "-f", "TYPE,NAME",
+                             "connection", "show"):
+            if line.startswith("802-11-wireless:"):
+                known.add(line.split(":", 1)[1])
+        return nets, known
+
+    # -- refresh ----------------------------------------------------------------
+    def _refresh(self):
+        st = self._read_status()
+        ntype = st.get("type", "")
+        ssid = st.get("ssid", "")
+        ok, radio = sh("nmcli", "-t", "-g", "WIFI-GENERIC", "radio", "wifi")
+        radio_on = "enabled" in radio if ok else True
+
+        if ntype == "wifi" and ssid:
+            try:
+                sig = int(st.get("signal", "0"))
+            except ValueError:
+                sig = 0
+            icon = wifi_icon(sig)
+            title, caption = ssid, f"CONNECTED · {sig}%"
+        elif ntype == "ethernet":
+            icon, title, caption = "󰈀", "Ethernet", "CONNECTED"
+        elif not radio_on:
+            icon, title, caption = "󰤮", "Wi-Fi", "TURNED OFF"
+        else:
+            icon, title, caption = "󰤫", "Not Connected", "NO NETWORK"
+        self.hero_icon.set_markup(f"<span size='22000'>{icon}</span>")
+        self.hero_title.set_text(title)
+        self.hero_caption.set_text(caption)
+
+        ping = st.get("internet_ping_ms") or st.get("router_ping_ms") or ""
+        vals = {
+            "ping": f"{ping} ms" if ping else "--",
+            "ip": st.get("ip") or "--",
+            "gw": st.get("gateway") or "--",
+            "rx": human_bytes(st.get("rx_bytes", 0)),
+            "tx": human_bytes(st.get("tx_bytes", 0)),
+        }
+        for k, w in self.det_cells.items():
+            w.set_text(vals.get(k, "--"))
+
+        # band pills
+        ok, out = sh("omarchy-network-band")
+        band_info = {}
+        if ok:
+            for line in out.splitlines():
+                if "\t" in line:
+                    k, v = line.split("\t", 1)
+                    band_info[k] = v.strip()
+        avail = band_info.get("available", "").split()
+        show_band = len(avail) > 1 and ntype == "wifi"
+        self.band_box.set_visible(show_band)
+        self.band_box.get_parent()  # no-op, visibility handles spacing
+        if show_band:
+            clear_box(self.band_row)
+            sel = band_info.get("selected", "auto")
+            for val, txt in ([("auto", "Automatic")] +
+                             [(b, f"{b}GHz") for b in avail]):
+                btn = Gtk.Button(label=txt)
+                btn.get_style_context().add_class("pill-btn")
+                if val == sel:
+                    btn.get_style_context().add_class("selected")
+                btn.connect("clicked", lambda _b, v=val: self._set_band(v))
+                self.band_row.pack_start(btn, True, True, 0)
+
+        # dns pills
+        cur = dns_current()
+        for prov, btn in self.dns_btns.items():
+            ctx = btn.get_style_context()
+            if prov == cur:
+                ctx.add_class("selected")
+            else:
+                ctx.remove_class("selected")
+
+        # network list — rebuild only when it changes
+        nets, known = self._read_list()
+        self._nets, self._known = nets, known
+        sig = json.dumps(sorted([[n["ssid"], n["active"], n["signal"],
+                                  n["secured"], n["ssid"] in known]
+                                 for n in nets.values()]))
+        if sig != self.list_sig or (self.prompt_ssid and
+                                    self.prompt_ssid not in nets):
+            self.list_sig = sig
+            self._rebuild_list()
+        return False
+
+    def _rebuild_list(self):
+        clear_box(self.list_box)
+        rows = sorted(self._nets.values(),
+                      key=lambda n: (not n["active"], n["ssid"] not in self._known,
+                                     -n["signal"]))
+        known_rows = [n for n in rows if n["ssid"] in self._known or n["active"]]
+        other_rows = [n for n in rows if n not in known_rows]
+        if known_rows:
+            self.list_box.pack_start(header("Known networks"), False, False, 2)
+        for n in known_rows:
+            self.list_box.pack_start(self._net_row(n), False, False, 0)
+        if other_rows:
+            self.list_box.pack_start(header("Other networks"), False, False, 6)
+        for n in other_rows:
+            self.list_box.pack_start(self._net_row(n), False, False, 0)
+        self.show_all()
+        fit_scroller(self.scroller)
+
+    def _net_row(self, n):
+        row = HoverRow(on_click=lambda s=n["ssid"]: self._net_click(s))
+        hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        if self.prompt_ssid == n["ssid"]:
+            self._prompt_contents(hbox)
+        else:
+            ic = label(wifi_icon(n["signal"]), "row-icon")
+            ic.set_size_request(20, -1)
+            hbox.pack_start(ic, False, False, 0)
+            col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            col.pack_start(name_label(n["ssid"], "row-name"), False, False, 0)
+            if n["active"]:
+                col.pack_start(label("Connected", "row-caption"), False, False, 0)
+            elif n["secured"] and n["ssid"] not in self._known:
+                col.pack_start(label("Sign in required", "row-caption-urgent"),
+                               False, False, 0)
+            hbox.pack_start(col, True, True, 0)
+            if n["active"]:
+                row.set_selected(True)
+            else:
+                if n["secured"]:
+                    hbox.pack_end(label("󰌾", "row-slot"), False, False, 0)
+                if n["ssid"] in self._known:
+                    fb = Gtk.Button(label="󰅙")
+                    fb.get_style_context().add_class("flat-btn")
+                    fb.connect("clicked", lambda _b, s=n["ssid"]: self._forget(s))
+                    hbox.pack_end(fb, False, False, 0)
+        row.add(hbox)
+        return row
+
+    def _prompt_contents(self, hbox):
+        entry = Gtk.Entry()
+        entry.set_visibility(False)
+        entry.set_placeholder_text("Wi-Fi password")
+        entry.connect("activate", lambda _e: self._prompt_submit(entry))
+        ok_btn = Gtk.Button(label="󰄬")
+        ok_btn.get_style_context().add_class("flat-btn")
+        ok_btn.connect("clicked", lambda _b: self._prompt_submit(entry))
+        no_btn = Gtk.Button(label="✕")
+        no_btn.get_style_context().add_class("flat-btn")
+        no_btn.connect("clicked", lambda _b: self._prompt_cancel())
+        hbox.pack_start(entry, True, True, 0)
+        hbox.pack_start(ok_btn, False, False, 0)
+        hbox.pack_start(no_btn, False, False, 0)
+        GLib.idle_add(entry.grab_focus)
+
+    def _prompt_submit(self, entry):
+        pw = entry.get_text()
+        ssid = self.prompt_ssid
+        if not pw or not ssid:
+            return
+        self.prompt_ssid = None
+        self._connect(ssid, pw)
+
+    def _prompt_cancel(self):
+        self.prompt_ssid = None
+        self.list_sig = None
+        self._refresh()
+
+    def _net_click(self, ssid):
+        n = self._nets.get(ssid)
+        if not n:
+            return
+        if n["active"]:
+            self._disconnect()
+        elif n["secured"] and ssid not in self._known:
+            self.prompt_ssid = ssid
+            self.list_sig = None
+            self._refresh()
+        else:
+            self._connect(ssid)
+
+
+# ─────────────────────────── audio panel ──────────────────────────────────
+
+SINK_ICONS = {"video-display": "󰍹", "headphones": "󰋋",
+              "bluetooth-headset": "󰂯", "bluetooth-headphones": "󰂯",
+              "speaker": "󰓃", "audio": "󰓃"}
+MOODS = [(0, "Silenced"), (14, "Whisper"), (29, "Murmur"), (49, "Easy listening"),
+         (69, "Steady groove"), (84, "Cranked up"), (99, "Party mode"),
+         (10000, "Concert hall")]
+
+
+def mood(vol, muted):
+    if muted:
+        return "Muted"
+    for cut, name in MOODS:
+        if vol <= cut:
+            return name
+    return "Concert hall"
+
+
+def clean_device_label(desc, name):
+    txt = desc or name or "Unknown"
+    for junk in ("sof-soundwire", "Built-in Audio"):
+        txt = txt.replace(junk, " ")
+    txt = re.sub(r"\s*\((Stereo|Analog Stereo[^)]*|Pro Output|Off)\)", "", txt)
+    txt = re.sub(r"\s+(Output|Input)$", "", txt)
+    txt = re.sub(r"\s+", " ", txt).strip(" -·")
+    return txt or "Unknown"
+
+
+def pactl_json(*args):
+    ok, out = sh("pactl", "-f", "json", *args)
+    if not ok:
+        return None
+    try:
+        return json.loads(out)
+    except ValueError:
+        return None
+
+
+def vol_percent(chan_map):
+    """Percent from a pactl volume/channel-map object (0-150)."""
+    if isinstance(chan_map, dict):
+        vals = [v.get("value", 0) for v in chan_map.values()
+                if isinstance(v, dict)]
+        if vals:
+            return round(sum(vals) / len(vals) / 65536 * 100)
+    return 0
+
+
+class AudioPanel(Panel):
+    NAME = "audio"
+    REFRESH_MS = 2000
+
+    def _build(self):
+        root = self.make_root()
+
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        self.hero_icon = label("󰓃", "hero-icon")
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        col.pack_start(label("Audio", "hero-title"), False, False, 0)
+        self.hero_caption = label("", "hero-status")
+        col.pack_start(self.hero_caption, False, False, 0)
+        self.mute_switch = Gtk.Switch()
+        self.mute_switch.set_valign(Gtk.Align.CENTER)
+        self.mute_switch.connect("state-set", self._toggle_mute)
+        hero.pack_start(self.hero_icon, False, False, 0)
+        hero.pack_start(col, True, True, 0)
+        hero.pack_end(self.mute_switch, False, False, 0)
+        root.pack_start(hero, False, False, 0)
+
+        root.pack_start(separator(), False, False, 10)
+
+        # OUTPUT
+        out_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        out_head.pack_start(header("Output"), True, True, 0)
+        self.out_pct = label("", "section-pct")
+        out_head.pack_end(self.out_pct, False, False, 0)
+        root.pack_start(out_head, False, False, 0)
+        self._suppress_scale = False
+        self._dragging = False
+        self.out_scale = self._make_scale(self._set_out_vol)
+        root.pack_start(self.out_scale, False, False, 0)
+        self.sink_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        root.pack_start(self.sink_box, False, False, 4)
+
+        root.pack_start(separator(), False, False, 10)
+
+        # INPUT
+        in_head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        in_head.pack_start(header("Input"), True, True, 0)
+        self.in_pct = label("", "section-pct")
+        in_head.pack_end(self.in_pct, False, False, 0)
+        root.pack_start(in_head, False, False, 0)
+        self.in_scale = self._make_scale(self._set_in_vol)
+        root.pack_start(self.in_scale, False, False, 0)
+        self.source_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        root.pack_start(self.source_box, False, False, 4)
+
+        root.pack_start(separator(), False, False, 10)
+
+        # APPLICATIONS
+        root.pack_start(header("Applications"), False, False, 0)
+        self.apps_scroller = body_scrolled(root, 200)
+        self.app_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.apps_scroller.add(self.app_box)
+        self._sig = {}
+
+    def _make_scale(self, setter):
+        sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 150, 1)
+        sc.set_draw_value(False)
+        sc.set_hexpand(True)
+        sc.get_style_context().add_class("panel-scale")
+        sc.connect("button-press-event",
+                   lambda *_: (setattr(self, "_dragging", True), True)[1])
+        sc.connect("button-release-event",
+                   lambda *_: (setattr(self, "_dragging", False), True)[1])
+        sc.connect("value-changed",
+                   lambda s: None if self._suppress_scale else
+                   setter(s.get_value()))
+        return sc
+
+    # -- interactions ------------------------------------------------------
+    def _toggle_mute(self, _sw, state):
+        sh("pactl", "set-sink-mute", "@DEFAULT_SINK@", "1" if state else "0")
+        return True
+
+    def _set_out_vol(self, v):
+        sh("pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{int(v)}%")
+
+    def _set_in_vol(self, v):
+        sh("pactl", "set-source-volume", "@DEFAULT_SOURCE@", f"{int(v)}%")
+
+    def _set_sink(self, name):
+        sh("pactl", "set-default-sink", name)
+        GLib.timeout_add(400, lambda: (self._refresh(), False)[1])
+
+    def _set_source(self, name):
+        sh("pactl", "set-default-source", name)
+        GLib.timeout_add(400, lambda: (self._refresh(), False)[1])
+
+    def _set_app_vol(self, idx, v):
+        sh("pactl", "set-sink-input-volume", str(idx), f"{int(v)}%")
+
+    def _toggle_app_mute(self, idx, muted):
+        sh("pactl", "set-sink-input-mute", str(idx), "1" if muted else "0")
+        GLib.timeout_add(300, lambda: (self._refresh(), False)[1])
+
+    # -- refresh ---------------------------------------------------------------
+    def _refresh(self):
+        sinks = pactl_json("list", "sinks") or []
+        sources = pactl_json("list", "sources") or []
+        inputs = pactl_json("list", "sink-inputs") or []
+        info = pactl_json("info") or {}
+        default_sink = info.get("default_sink_name", "")
+        default_source = info.get("default_source_name", "")
+        sinks = [s for s in sinks if s.get("state") != "UNKNOWN"]
+        sources = [s for s in sources if not s["name"].endswith(".monitor")]
+        if not sinks:
+            self.hero_caption.set_text("NO AUDIO DEVICE")
+            return False
+
+        ds = next((s for s in sinks if s["name"] == default_sink), sinks[0])
+        vol = vol_percent(ds.get("volume"))
+        muted = bool(ds.get("mute"))
+        self.hero_icon.set_markup(
+            f"<span size='22000'>{'󰝶' if muted else '󰓃'}</span>")
+        self.hero_caption.set_text(mood(vol, muted).upper())
+        self._suppress_scale = True
+        self.mute_switch.set_active(muted)
+        if not self._dragging:
+            self.out_scale.set_value(vol)
+        self.out_pct.set_text(f"{vol}%")
+        self._suppress_scale = False
+
+        # output devices
+        sig_out = json.dumps([[s["index"], s["name"], s.get("mute"),
+                               vol_percent(s.get("volume")),
+                               s["name"] == default_sink] for s in sinks])
+        if sig_out != self._sig.get("out"):
+            self._sig["out"] = sig_out
+            clear_box(self.sink_box)
+            for s in sinks:
+                icon = SINK_ICONS.get(
+                    (s.get("properties") or {}).get("device.icon_name", ""),
+                    "󰓃")
+                row = HoverRow(on_click=lambda nm=s["name"]: self._set_sink(nm))
+                hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                ic = label(icon, "row-icon")
+                ic.set_size_request(20, -1)
+                hbox.pack_start(ic, False, False, 0)
+                nm = name_label(clean_device_label(s.get("description"), s.get("name")),
+                                "row-name-bold" if s["name"] == default_sink
+                                else "row-name")
+                hbox.pack_start(nm, True, True, 0)
+                if s.get("mute"):
+                    hbox.pack_start(label("󰝶", "row-slot"), False, False, 0)
+                row.add(hbox)
+                if s["name"] == default_sink:
+                    row.set_selected(True)
+                self.sink_box.pack_start(row, False, False, 0)
+            self.sink_box.show_all()
+
+        # input devices
+        dsrc = next((s for s in sources if s["name"] == default_source), None)
+        if dsrc is not None:
+            ivol = vol_percent(dsrc.get("volume"))
+            self._suppress_scale = True
+            if not self._dragging:
+                self.in_scale.set_value(ivol)
+            self.in_pct.set_text(f"{ivol}%")
+            self._suppress_scale = False
+        else:
+            self.in_pct.set_text("--")
+        sig_in = json.dumps([[s["index"], s["name"], s.get("mute"),
+                              vol_percent(s.get("volume")),
+                              s["name"] == default_source] for s in sources])
+        if sig_in != self._sig.get("in"):
+            self._sig["in"] = sig_in
+            clear_box(self.source_box)
+            for s in sources:
+                row = HoverRow(on_click=lambda nm=s["name"]: self._set_source(nm))
+                hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                ic = label("󰍬", "row-icon")
+                ic.set_size_request(20, -1)
+                hbox.pack_start(ic, False, False, 0)
+                nm = name_label(clean_device_label(s.get("description"), s.get("name")),
+                                "row-name-bold" if s["name"] == default_source
+                                else "row-name")
+                hbox.pack_start(nm, True, True, 0)
+                if s.get("mute"):
+                    hbox.pack_start(label("󰍭", "row-slot"), False, False, 0)
+                row.add(hbox)
+                if s["name"] == default_source:
+                    row.set_selected(True)
+                self.source_box.pack_start(row, False, False, 0)
+            self.source_box.show_all()
+
+        # application streams
+        sink_desc = {s["name"]: clean_device_label(s.get("description"),
+                                                   s.get("name")) for s in sinks}
+        sig_apps = json.dumps(
+            [[i["index"],
+              (i.get("properties") or {}).get("application.name", ""),
+              i.get("mute"), vol_percent(i.get("volume")), i.get("sink")]
+             for i in inputs])
+        if sig_apps != self._sig.get("apps"):
+            self._sig["apps"] = sig_apps
+            clear_box(self.app_box)
+            if not inputs:
+                self.app_box.pack_start(
+                    label("No playing applications", "row-caption"),
+                    False, False, 4)
+            for i in inputs:
+                props = i.get("properties") or {}
+                app = (props.get("application.name")
+                       or re.sub(r"\.exe$| \(.*\)$", "",
+                                 props.get("application.process.binary", ""))
+                       or f"Stream {i['index']}")
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                row.get_style_context().add_class("row")
+                mb = Gtk.Button()
+                mb.get_style_context().add_class("flat-btn")
+                mb.add(label("󰝟" if i.get("mute") else "󰕾", "row-icon"))
+                mb.connect("clicked", lambda _b, idx=i["index"],
+                           m=i.get("mute"): self._toggle_app_mute(idx, m))
+                row.pack_start(mb, False, False, 0)
+                col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+                col.pack_start(name_label(app, "row-name", 24), False, False, 0)
+                if i.get("sink") in sink_desc:
+                    col.pack_start(name_label(sink_desc[i["sink"]],
+                                              "row-caption", 24),
+                                   False, False, 0)
+                row.pack_start(col, True, True, 0)
+                av = vol_percent(i.get("volume"))
+                row.pack_end(label(f"{av}%", "section-pct"), False, False, 0)
+                sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL,
+                                              0, 150, 1)
+                sc.set_draw_value(False)
+                sc.set_value(av)
+                sc.get_style_context().add_class("panel-scale")
+                sc.set_size_request(90, -1)
+                sc.connect("value-changed",
+                           lambda s2, idx=i["index"]:
+                           self._set_app_vol(idx, s2.get_value()))
+                row.pack_end(sc, False, False, 0)
+                self.app_box.pack_start(row, False, False, 0)
+            self.app_box.show_all()
+            fit_scroller(self.apps_scroller)
+        return False
+
+
+# ─────────────────────────── bluetooth panel ──────────────────────────────
+
+
+def bt_mac_path(mac):
+    return "/org/bluez/hci0/dev_" + mac.upper().replace(":", "_")
+
+
+def bt_battery(mac):
+    ok, out = sh("busctl", "--system", "get-property", "org.bluez",
+                 bt_mac_path(mac), "org.bluez.Battery1", "Percentage")
+    if ok:
+        m = re.search(r"y\s+(\d+)", out)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+class BluetoothPanel(Panel):
+    NAME = "bluetooth"
+    REFRESH_MS = 4000
+
+    def _build(self):
+        root = self.make_root()
+
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        self.hero_icon = label("󰂯", "hero-icon")
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        col.pack_start(label("Bluetooth", "hero-title"), False, False, 0)
+        self.hero_caption = label("", "hero-status")
+        col.pack_start(self.hero_caption, False, False, 0)
+        self.power_switch = Gtk.Switch()
+        self.power_switch.set_valign(Gtk.Align.CENTER)
+        self.power_switch.connect("state-set", self._toggle_power)
+        hero.pack_start(self.hero_icon, False, False, 0)
+        hero.pack_start(col, True, True, 0)
+        hero.pack_end(self.power_switch, False, False, 0)
+        root.pack_start(hero, False, False, 0)
+
+        root.pack_start(separator(), False, False, 10)
+
+        self.connected_hdr = header("Connected")
+        root.pack_start(self.connected_hdr, False, False, 0)
+        self.connected_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        root.pack_start(self.connected_box, False, False, 0)
+
+        self.scroller = body_scrolled(root, 400)
+        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        self.scroller.add(self.list_box)
+        self._sig = None
+        self.connect("destroy", lambda *_: sh("bluetoothctl", "scan", "off"))
+        spawn(["bluetoothctl", "scan", "on"])
+
+    def _toggle_power(self, _sw, state):
+        spawn(["bluetoothctl", "power", "on" if state else "off"])
+        GLib.timeout_add(800, lambda: (self._refresh(), False)[1])
+        return True
+
+    def _click(self, mac, connected):
+        if connected:
+            spawn(["bluetoothctl", "disconnect", mac])
+        else:
+            spawn(["bluetoothctl", "connect", mac])
+        GLib.timeout_add(1200, lambda: (self._refresh(), False)[1])
+
+    def _forget(self, mac):
+        spawn(["bluetoothctl", "remove", mac])
+        GLib.timeout_add(800, lambda: (self._refresh(), False)[1])
+
+    def _read(self):
+        ok, out = sh("bluetoothctl", "show")
+        powered = "Powered: yes" in out if ok else False
+        devices = {}
+        for line in sh_lines("bluetoothctl", "paired-devices"):
+            parts = line.split(" ", 2)
+            if len(parts) == 3:
+                devices[parts[1]] = {"mac": parts[1], "name": parts[2],
+                                     "paired": True}
+        for line in sh_lines("bluetoothctl", "devices"):
+            parts = line.split(" ", 2)
+            if len(parts) == 3 and parts[1] not in devices:
+                devices[parts[1]] = {"mac": parts[1], "name": parts[2],
+                                     "paired": False}
+        junk = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$|^[0-9a-f-]{36}$",
+                          re.I)
+        for mac, d in list(devices.items()):
+            if junk.match(d["name"]):
+                del devices[mac]
+                continue
+            ok2, out2 = sh("bluetoothctl", "info", mac, timeout=5)
+            d["connected"] = "Connected: yes" in out2 if ok2 else False
+            if not d["paired"]:
+                d["paired"] = "Paired: yes" in out2 if ok2 else False
+            d["battery"] = bt_battery(mac)
+        return powered, list(devices.values())
+
+    def _refresh(self):
+        powered, devices = self._read()
+        self.hero_icon.set_markup(
+            f"<span size='22000'>{'󰂯' if powered else '󰂲'}</span>")
+        self.hero_caption.set_text("TURNED ON" if powered else "TURNED OFF")
+        self.power_switch.set_active(powered)
+        if not powered:
+            return False
+        devices.sort(key=lambda d: (not d.get("connected"),
+                                    not d.get("paired"),
+                                    d["name"].lower()))
+        sig = json.dumps([[d["name"], d.get("connected"), d.get("paired"),
+                           d.get("battery")] for d in devices])
+        if sig == self._sig:
+            return False
+        self._sig = sig
+        connected = [d for d in devices if d.get("connected")]
+        rest = [d for d in devices if not d.get("connected")]
+        self.connected_hdr.set_visible(bool(connected))
+        self.connected_box.set_visible(bool(connected))
+        clear_box(self.connected_box)
+        clear_box(self.list_box)
+        for d in connected:
+            self.connected_box.pack_start(self._dev_row(d), False, False, 0)
+        if rest:
+            hdr = "Paired" if any(d.get("paired") for d in rest) else "Available"
+            self.list_box.pack_start(header(hdr), False, False, 2)
+            for d in rest:
+                self.list_box.pack_start(self._dev_row(d), False, False, 0)
+        self.list_box.show_all()
+        fit_scroller(self.scroller)
+        return False
+
+    def _dev_row(self, d):
+        mac = d["mac"]
+        row = HoverRow(on_click=lambda: self._click(mac, d.get("connected")),
+                       on_right_click=lambda: self._forget(mac)
+                       if d.get("paired") else None)
+        hbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        ic = label("󰂱" if d.get("connected") else "󰂯", "row-icon")
+        ic.set_size_request(20, -1)
+        hbox.pack_start(ic, False, False, 0)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        col.pack_start(name_label(d["name"], "row-name"), False, False, 0)
+        if d.get("battery") is not None:
+            col.pack_start(label(f"{d['battery']}%", "row-caption"),
+                           False, False, 0)
+        elif d.get("connected"):
+            col.pack_start(label("Connected", "row-caption"), False, False, 0)
+        else:
+            col.pack_start(label(mac, "row-caption"), False, False, 0)
+        hbox.pack_start(col, True, True, 0)
+        row.add(hbox)
+        if d.get("connected"):
+            row.set_selected(True)
+        return row
+
+
+# ─────────────────────────── clock panel ──────────────────────────────────
+
+WEEK_START_FILE = os.path.join(STATE_DIR, "clock-weekstart")
+DAY_NAMES = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+
+
+class ClockPanel(Panel):
+    NAME = "clock"
+    WIDTH = 424
+    REFRESH_MS = 30000
+
+    def _build(self):
+        root = self.make_root()
+        try:
+            with open(WEEK_START_FILE) as f:
+                self.week_start = int(f.read().strip())
+        except (OSError, ValueError):
+            self.week_start = 0  # Monday
+        self.view = (datetime.now().year, datetime.now().month)
+
+        # Hero: icon + big date, click jumps to today
+        hero = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        hero.set_halign(Gtk.Align.CENTER)
+        self.hero_icon = label("󰃭", "clock-hero-icon")
+        self.hero_date = label("", "clock-hero-date")
+        hero.pack_start(self.hero_icon, False, False, 0)
+        hero.pack_start(self.hero_date, False, False, 0)
+        eb = Gtk.EventBox()
+        eb.add(hero)
+        eb.get_style_context().add_class("copy-row")
+        eb.connect("button-press-event", lambda *_: self._goto_today())
+        root.pack_start(eb, False, False, 0)
+
+        # Year progress rail
+        rail = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        rail.set_margin_top(8)
+        self.year_lbl = label("", "stat-label")
+        self.year_pct = label("", "section-pct")
+        self.year_bar = Gtk.ProgressBar()
+        self.year_bar.set_show_text(False)
+        self.year_bar.get_style_context().add_class("charge-bar")
+        rail.pack_start(self.year_lbl, False, False, 0)
+        rail.pack_start(self.year_bar, True, True, 0)
+        rail.pack_end(self.year_pct, False, False, 0)
+        root.pack_start(rail, False, False, 0)
+
+        root.pack_start(separator(), False, False, 12)
+
+        # Month grid: week-number column, gutter, 7 day columns
+        self.grid = Gtk.Grid()
+        self.grid.set_column_spacing(2)
+        self.grid.set_row_spacing(2)
+        root.pack_start(self.grid, False, False, 0)
+
+        root.pack_start(separator(), False, False, 8)
+
+        # Month nav
+        nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        prev = Gtk.Button(label="󰅁")
+        prev.get_style_context().add_class("flat-btn")
+        prev.connect("clicked", lambda _b: self._shift_month(-1))
+        nxt = Gtk.Button(label="󰅂")
+        nxt.get_style_context().add_class("flat-btn")
+        nxt.connect("clicked", lambda _b: self._shift_month(1))
+        self.month_lbl = label("", "clock-month")
+        self.month_lbl.set_halign(Gtk.Align.CENTER)
+        self.month_lbl.set_justify(Gtk.Justification.CENTER)
+        nav.pack_start(prev, False, False, 0)
+        mid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        mid.pack_start(self.month_lbl, True, True, 0)
+        nav.pack_start(mid, True, True, 0)
+        nav.pack_end(nxt, False, False, 0)
+        root.pack_start(nav, False, False, 0)
+
+        self.connect("scroll-event", self._scroll)
+
+    # -- interactions ------------------------------------------------------
+    def _key(self, _w, ev):
+        name = Gdk.keyval_name(ev.keyval) or ""
+        if name == "Escape":
+            self._quit()
+            return True
+        if name in ("bracketleft", "bracketright", "braceleft", "braceright",
+                    "t", "w"):
+            if name == "bracketleft":
+                self._shift_month(-1)
+            elif name == "bracketright":
+                self._shift_month(1)
+            elif name == "braceleft":
+                self._shift_year(-1)
+            elif name == "braceright":
+                self._shift_year(1)
+            elif name == "t":
+                self._goto_today()
+            elif name == "w":
+                self.week_start = 1 - self.week_start
+                try:
+                    os.makedirs(STATE_DIR, exist_ok=True)
+                    with open(WEEK_START_FILE, "w") as f:
+                        f.write(str(self.week_start))
+                except OSError:
+                    pass
+                self._refresh()
+            return True
+        return super()._key(_w, ev)
+
+    def _scroll(self, _w, ev):
+        if ev.direction == Gdk.ScrollDirection.UP:
+            self._shift_month(-1)
+        elif ev.direction == Gdk.ScrollDirection.DOWN:
+            self._shift_month(1)
+        return True
+
+    def _shift_month(self, delta):
+        y, m = self.view
+        m += delta
+        while m < 1:
+            m += 12
+            y -= 1
+        while m > 12:
+            m -= 12
+            y += 1
+        self.view = (y, m)
+        self._refresh()
+
+    def _shift_year(self, delta):
+        y, m = self.view
+        self.view = (y + delta, m)
+        self._refresh()
+
+    def _goto_today(self):
+        n = datetime.now()
+        self.view = (n.year, n.month)
+        self._refresh()
+
+    # -- refresh ---------------------------------------------------------------
+    def _refresh(self):
+        import calendar
+        now = datetime.now()
+        self.hero_date.set_markup(
+            f"<span size='4000' weight='bold'>{now.strftime('%b ')}"
+            f"{now.day}</span>")
+        doy = now.timetuple().tm_yday
+        days = 366 if calendar.isleap(now.year) else 365
+        self.year_lbl.set_text(str(now.year))
+        self.year_bar.set_fraction(doy / days)
+        self.year_pct.set_text(f"{doy / days * 100:.0f}%")
+
+        y, m = self.view
+        self.month_lbl.set_markup(
+            f"<span letter-spacing='2'>{calendar.month_name[m].upper()} {y}</span>")
+
+        clear_box(self.grid)
+        ws = self.week_start  # 0 = Monday, 1 = Sunday
+        wk = label("W", "clock-weeknum")
+        wk.set_size_request(30, -1)
+        self.grid.attach(wk, 0, 0, 1, 1)
+        gut = Gtk.Label()
+        gut.set_size_request(12, -1)
+        self.grid.attach(gut, 1, 0, 1, 1)
+        for i in range(7):
+            nm = label(DAY_NAMES[(i + ws) % 7], "clock-weekday")
+            nm.set_size_request(52, 16)
+            nm.set_halign(Gtk.Align.CENTER)
+            self.grid.attach(nm, i + 2, 0, 1, 1)
+
+        cal = calendar.Calendar(firstweekday=ws)
+        weeks = cal.monthdatescalendar(y, m)
+        for r, week in enumerate(weeks[:6]):
+            iso = week[0].isocalendar()
+            wn = label(str(iso[1]), "clock-weeknum")
+            wn.set_size_request(30, -1)
+            self.grid.attach(wn, 0, r + 1, 1, 1)
+            for c, day in enumerate(week):
+                css = "clock-day"
+                if day.month != m:
+                    css += " clock-day-dim"
+                if day == now.date():
+                    css += " clock-day-today"
+                elif day.weekday() >= 5:
+                    css += " clock-day-weekend"
+                cell = label(str(day.day), css)
+                cell.set_size_request(52, 34)
+                cell.set_halign(Gtk.Align.CENTER)
+                cell.set_justify(Gtk.Justification.CENTER)
+                self.grid.attach(cell, c + 2, r + 1, 1, 1)
+        self.show_all()
+        return False
+
+
+# ─────────────────────────── css / main ───────────────────────────────────
+
+
+def css_for(c):
+    fg, bg, acc = c["foreground"], c["background"], c["accent"]
+    dim = darker(fg, 1.4)
+    dimmer = darker(fg, 1.7)
+    return f"""
+window.{PANEL_CLASS} {{ background: transparent; }}
+.panel-root {{
+  background: {rgba(bg, 0.97)};
+  border: 1px solid {rgba(fg, 0.22)};
+  border-radius: 14px;
+  padding: 18px;
+  color: {fg};
+  font-family: "{MONO}", monospace;
+  font-size: 12px;
+}}
+.hero-icon {{ font-size: 22px; }}
+.hero-title {{ font-size: 14px; font-weight: bold; }}
+.hero-status {{
+  font-size: 10px; font-weight: bold; letter-spacing: 1.2px; color: {dim};
+}}
+.hero-pct {{ font-size: 20px; font-weight: bold; }}
+.clock-hero-icon {{ font-size: 40px; }}
+.clock-hero-date {{ font-size: 40px; font-weight: bold; }}
+.clock-month {{ font-size: 12px; letter-spacing: 2px; }}
+.clock-weekday {{
+  font-size: 10px; font-weight: bold; color: {dimmer}; letter-spacing: 1px;
+}}
+.clock-weeknum {{ font-size: 10px; color: {dimmer}; }}
+.clock-day {{ font-size: 12px; border-radius: 6px; }}
+.clock-day-weekend {{ color: {rgba(fg, 0.55)}; }}
+.clock-day-dim {{ color: {rgba(fg, 0.30)}; }}
+.clock-day-today {{ border: 1px solid {acc}; font-weight: bold; }}
+.section-header {{
+  font-size: 10px; font-weight: bold; letter-spacing: 1.2px;
+  color: {dimmer}; padding-bottom: 6px;
+}}
+.section-pct {{ font-size: 11px; color: {dim}; }}
+.panel-sep {{ background: {rgba(fg, 0.12)}; min-height: 1px; }}
+.stat-label {{ color: {rgba(fg, 0.6)}; font-size: 11px; }}
+.stat-label-italic {{ color: {rgba(fg, 0.6)}; font-size: 11px; font-style: italic; }}
+.stat-value {{ font-size: 11px; }}
+.copy-row:hover {{ background: {rgba(fg, 0.06)}; border-radius: 4px; }}
+.charge-bar {{ min-height: 8px; }}
+.charge-bar trough {{ background: {rgba(fg, 0.12)}; border-radius: 4px; }}
+.charge-bar progress {{ background: {fg}; border-radius: 4px; }}
+.profile-btn {{
+  background: {rgba(fg, 0.04)};
+  border: 1px solid {rgba(fg, 0.40)};
+  border-radius: 8px;
+  color: {fg};
+  padding: 8px 4px;
+}}
+.profile-btn:hover {{ background: {rgba(fg, 0.08)}; border-color: {rgba(fg, 0.25)}; }}
+.profile-btn.selected {{ background: {rgba(fg, 0.18)}; border-color: transparent; }}
+.profile-icon {{ font-size: 14px; }}
+.profile-name {{ font-size: 11px; }}
+.pill-btn {{
+  background: {rgba(fg, 0.04)};
+  border: 1px solid {rgba(fg, 0.25)};
+  border-radius: 8px;
+  color: {fg};
+  padding: 6px 4px;
+  font-size: 11px;
+}}
+.pill-btn:hover {{ background: {rgba(fg, 0.08)}; }}
+.pill-btn.selected {{ background: {rgba(fg, 0.18)}; border-color: transparent; }}
+.flat-btn {{
+  background: transparent; border: none; box-shadow: none;
+  color: {dim}; padding: 2px 6px;
+}}
+.flat-btn:hover {{ background: {rgba(fg, 0.10)}; color: {fg}; border-radius: 4px; }}
+.row {{ padding: 6px 10px; border-radius: 6px; }}
+.row:hover {{ background: {rgba(fg, 0.08)}; }}
+.row.selected {{ background: {rgba(fg, 0.18)}; }}
+.row-icon {{ font-size: 14px; }}
+.row-name {{ font-size: 12px; }}
+.row-name-bold {{ font-size: 12px; font-weight: bold; }}
+.row-caption {{ font-size: 10px; color: {dim}; }}
+.row-caption-urgent {{ font-size: 10px; color: {c['red']}; }}
+.row-slot {{ font-size: 12px; color: {dim}; }}
+scrolledwindow {{ background: transparent; border: none; }}
+scrollbar {{ background: transparent; }}
+scrollbar slider {{
+  background: {rgba(fg, 0.25)}; border-radius: 4px; min-width: 4px;
+}}
+.panel-scale {{ padding: 2px 0; }}
+.panel-scale trough {{
+  background: {rgba(fg, 0.12)}; border-radius: 4px; min-height: 6px;
+}}
+.panel-scale highlight {{ background: {fg}; border-radius: 4px; }}
+.panel-scale slider {{
+  background: {fg}; border-radius: 8px; min-width: 12px; min-height: 12px;
+  margin: -4px 0; border: none;
+}}
+switch {{
+  background: {rgba(fg, 0.15)}; border-radius: 12px;
+  border: 1px solid {rgba(fg, 0.25)}; min-width: 40px; min-height: 22px;
+}}
+switch:checked {{ background: {rgba(fg, 0.45)}; }}
+switch slider {{
+  background: {fg}; border-radius: 10px; min-width: 16px; min-height: 16px;
+}}
+entry {{
+  background: {rgba(fg, 0.06)}; color: {fg};
+  border: 1px solid {rgba(fg, 0.25)}; border-radius: 6px;
+  padding: 4px 8px; caret-color: {fg};
+  font-family: "{MONO}", monospace;
+}}
+entry:focus {{ border-color: {rgba(fg, 0.6)}; }}
+"""
+
+
+PANELS = {"power": PowerPanel, "network": NetworkPanel, "audio": AudioPanel,
+          "bluetooth": BluetoothPanel, "clock": ClockPanel}
+
+
+def main():
+    name = sys.argv[1] if len(sys.argv) > 1 else "power"
+    if name not in PANELS:
+        print(f"unknown panel: {name}", file=sys.stderr)
+        return 2
+    # toggle: a second click on the same module closes the open panel
+    pidfile = os.path.join(RUN_DIR, f"{PANEL_CLASS}.{name}.pid")
+    try:
+        with open(pidfile) as f:
+            old = int(f.read().strip())
+        os.kill(old, 0)
+        os.kill(old, signal.SIGTERM)
+        return 0
+    except (OSError, ValueError):
+        pass
+    os.makedirs(RUN_DIR, exist_ok=True)
+    with open(pidfile, "w") as f:
+        f.write(str(os.getpid()))
+
+    # keep the popup floating + on every desktop
+    sh("bspc", "rule", "-a", PANEL_CLASS, "state=floating", "sticky=on")
+
+    css = Gtk.CssProvider()
+    css.load_from_data(css_for(theme_colors()).encode())
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), css,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    PANELS[name]()
+    Gtk.main()
+    try:
+        os.unlink(pidfile)
+    except OSError:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

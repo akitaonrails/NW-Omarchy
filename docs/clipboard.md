@@ -52,3 +52,15 @@ pgrep -af clipmenud
 # Is rofi the launcher? (set in bspwmrc; clipmenu uses CM_LAUNCHER)
 echo "$CM_LAUNCHER"   # should print: rofi
 ```
+
+## Implemented: ydotool chords (2026-12-21)
+
+The super+c / super+v / super+x universal-clipboard chords are now wired up
+via `bin/nw-omarchy-clipboard`, which synthesises the ctrl chord through
+**ydotool** (a uinput virtual keyboard) instead of XTest — see
+`default/sxhkd/sxhkdrc` for the binds. Terminal windows get ctrl+shift+c/v
+(omarchy parity). `bspwmrc` autostarts `ydotoold` with `sudo -n`, so the
+session skips it silently when passwordless sudo is unavailable.
+
+**Requires one manual step:** `yay -S ydotool` (build cache is warm) and
+keeping `ydotoold` running. Without it the chords notify-send an error.
