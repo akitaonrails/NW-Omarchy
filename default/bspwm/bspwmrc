@@ -15,6 +15,14 @@ export PATH
 # sessions don't inherit it from .bashrc, so pin the default here.
 export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
 
+# Omarchy's cursor and icon theme (parity: its sway.conf sets
+# xcursor_theme Adwaita, gnome-theme.sh sets icon-theme Adwaita). GTK apps
+# read gsettings/gtk settings.ini; XCURSOR_* covers toolkits that only read
+# the environment. ~/.icons/default/index.theme inherits Adwaita for legacy
+# X clients that resolve the "default" theme.
+export XCURSOR_THEME="${XCURSOR_THEME:-Adwaita}"
+export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
+
 #─── input prefs (parity with omarchy hypr input.conf) ──────────────
 # Faster key repeat: 250ms delay, 40 reps/sec.
 command -v xset >/dev/null 2>&1 && xset r rate 250 40
