@@ -168,10 +168,10 @@ fi
 
 # Idle timers — parity with omarchy hypridle:
 #   5 min  → tte terminal-art screensaver. Activity while it is up runs
-#            nw-omarchy-screensaver-wake, which kills it AND ends the
-#            session so greetd shows its login screen (requested behaviour:
-#            come back = log in again; the wake helper no-ops unless the
-#            screensaver is really running).
+#            nw-omarchy-screensaver-wake: a fingerprint prompt appears over
+#            the screensaver — scan OK returns to the desktop, anything
+#            else (fail/timeout/none enrolled) locks to the i3lock password
+#            screen. No-ops unless the screensaver is really running.
 #  10 min  → loginctl lock-session, which xss-lock catches and fires nw-omarchy-lock
 # `--not-when-fullscreen` so video / presentations aren't interrupted.
 pkill -f xidlehook >/dev/null 2>&1 || true

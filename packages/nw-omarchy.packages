@@ -49,6 +49,13 @@ mate-polkit             # auth agent — without it Suspend/Restart/Shutdown in 
                         # to show); parity with omarchy4's hyprpolkitagent.
                         # NOT polkit-gnome: 0.105 connects to the session bus but
                         # never registers (verified broken 2026-12-21).
+fprintd                 # fingerprint daemon — powers the screensaver wake prompt
+                        # (nw-omarchy-screensaver-wake). Enroll at the desktop:
+                        # fprintd-enroll. Verify/list only work from an active
+                        # session (polkit allow_active), never over ssh.
+libfprint-git  (aur)    # fprintd's driver library; the git build is what
+                        # enumerates this machine's Synaptics Prometheus
+                        # 06cb:00bd reader ("Synaptics Sensors", press sensor).
 maim                 # screenshots
 slop                 # region selector for maim
 

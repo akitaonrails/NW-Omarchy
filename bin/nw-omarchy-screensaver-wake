@@ -2,39 +2,82 @@
 # Screensaver activity handler — the cancel command xidlehook runs when the
 # user moves or types while the screensaver is up (see default/bspwm/bspwmrc).
 #
-# Requested behaviour: any key or mouse activity during the screensaver goes
-# back to the login screen (greetd's greeter, the same one shown at boot)
-# rather than dropping straight back into the desktop. So: kill the
-# screensaver, then terminate the desktop session — greetd starts its
-# greeter again as soon as the session command exits.
+# Flow (fingerprint unlock, chosen 2026-12-21):
+#   activity → fingerprint prompt (zenity) shown OVER the still-running
+#   screensaver → scan OK: kill the screensaver, straight back to the
+#   desktop (session untouched, nothing closed) → scan fails, times out,
+#   or nothing is enrolled: kill the screensaver and lock the session
+#   (xss-lock fires nw-omarchy-lock — the usual i3lock password screen).
 #
-# Two safety notes:
-#  - This only acts when the screensaver is ACTUALLY running (pidfile check,
-#    same as the launcher). If the cancel ever fires with no screensaver up,
-#    it is a no-op and the session survives.
-#  - Terminating the session ends every app in it, unsaved — same as pulling
-#    the plug on the desktop. That is the point of the requested behaviour,
-#    but it is why this is a separate script and not inline in bspwmrc.
+# The screensaver stays up until the unlock decision so the desktop is
+# never briefly exposed. No-op unless the screensaver is actually running,
+# so a stray cancel can neither prompt nor lock.
+#
+# Enrollment (once, AT THE DESKTOP — fprintd's polkit policy only allows
+# verify/list from an active session, so this never works over ssh):
+#   fprintd-enroll                      # right index by default
+#   fprintd-enroll -f left-index-finger # or another finger
+# mate-polkit asks for the password once (auth_self_keep).
 
 PIDFILE=/tmp/nw-screensaver.pid
+FPRINT_TIMEOUT=30
 
 p=$(cat "$PIDFILE" 2>/dev/null)
 if [ -z "$p" ] || [ ! -r "/proc/$p/cmdline" ] ||
     ! tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q alacritty; then
-    # No screensaver running — nothing to wake from. Do not touch the session.
+    # No screensaver running — nothing to wake from. Do nothing.
     exit 0
 fi
 
-kill "$p" 2>/dev/null
-rm -f "$PIDFILE"
+kill_screensaver() {
+    kill "$p" 2>/dev/null
+    rm -f "$PIDFILE"
+}
 
-# End the desktop session so greetd shows its greeter. Prefer the session
-# id from the environment; fall back to this user's seat0 session (the
-# desktop) so an ssh or stray session is never the one terminated.
-sid="${XDG_SESSION_ID:-}"
-if [ -z "$sid" ]; then
-    sid=$(loginctl list-sessions --no-legend 2>/dev/null |
-        awk -v u="$(id -un)" '$2 == u && $3 == "seat0" { print $1; exit }')
-fi
-[ -n "$sid" ] && loginctl terminate-session "$sid"
-exit 0
+# Lock path: hand the screen to xss-lock/i3lock first, then drop the
+# screensaver from under it (the ~100ms race between the two is unavoidable
+# without a draw-completion signal from i3lock, and the screensaver is
+# fullscreen black anyway).
+lock_and_exit() {
+    loginctl lock-session 2>/dev/null
+    kill_screensaver
+    exit 0
+}
+
+command -v fprintd-verify >/dev/null 2>&1 || lock_and_exit
+command -v zenity         >/dev/null 2>&1 || lock_and_exit
+command -v busctl         >/dev/null 2>&1 || lock_and_exit
+
+# Fingers enrolled for this user on this machine's reader.
+fingers=$(busctl --system call net.reactivated.Fprint \
+        /net/reactivated/Fprint/Device/0 net.reactivated.Fprint.Device \
+        ListEnrolledFingers s "$(id -un)" 2>/dev/null |
+        grep -oE '[a-z]+(-[a-z]+)?-(finger|thumb)' | sort -u)
+# Nothing enrolled → straight to the password lock.
+[ -n "$fingers" ] || lock_and_exit
+
+for finger in $fingers; do
+    rcfile=$(mktemp)
+    {
+        # fprintd-verify drives the scan (press-type sensor, retries until
+        # success or timeout); zenity shows its output as a progress dialog
+        # that auto-closes when verify exits. PIPESTATUS[0] is verify's rc:
+        # 0 = matched. If the user dismisses the dialog early the scan keeps
+        # going until the timeout — rare, and it ends in the same lock.
+        timeout "$FPRINT_TIMEOUT" stdbuf -oL fprintd-verify "$finger" 2>&1 |
+            zenity --progress --auto-close --title="Unlock" \
+                --text="Touch the fingerprint reader to unlock…" \
+                >/dev/null 2>&1
+        echo "${PIPESTATUS[0]}" > "$rcfile"
+    } &
+    job=$!
+    wait "$job"
+    rc=$(cat "$rcfile" 2>/dev/null)
+    rm -f "$rcfile"
+    if [ "$rc" = "0" ]; then
+        kill_screensaver
+        exit 0
+    fi
+done
+
+lock_and_exit

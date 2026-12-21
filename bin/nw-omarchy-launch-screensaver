@@ -5,11 +5,10 @@
 # (python-terminaltexteffects, omarchy repo, same effect names): run it
 # fullscreen in alacritty with a random effect, looping the way Omarchy's
 # screensaver does. xidlehook cancels it on activity via
-# nw-omarchy-screensaver-wake, which kills the pid in /tmp/nw-screensaver.pid
-# (a pidfile, not pkill -f, because xidlehook's own command line contains
-# every pattern one would match on) and then ends the session so greetd
-# shows its login screen — the requested behaviour is activity after the
-# screensaver means a fresh login, not a drop back into the desktop.
+# nw-omarchy-screensaver-wake (fingerprint prompt → desktop, or lock),
+# which kills the pid in /tmp/nw-screensaver.pid — a pidfile, not pkill -f,
+# because xidlehook's own command line contains every pattern one would
+# match on.
 #
 # Honors the same toggle flag omarchy uses; `force` overrides it.
 
