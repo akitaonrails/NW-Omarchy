@@ -404,7 +404,12 @@ def record_usage(hours, held, now, max_gap=90):
         "used": last.get("used", 0) + drop,
         "level": now["level"],
     }
-    return nxt
+    # Key contract is STRINGS: the chart and the 24h tallies look hours up
+    # as hours.get(str(epoch)). Returning nxt's int keys made every lookup
+    # miss — the history chart drew nothing and the tallies read 0 until the
+    # file was reloaded. (json.dump would stringify on save, hiding this in
+    # the state file while the live panel stayed blank.)
+    return {str(k): v for k, v in nxt.items()}
 
 
 def load_usage():
