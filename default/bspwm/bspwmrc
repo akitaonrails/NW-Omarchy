@@ -23,6 +23,14 @@ export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
 export XCURSOR_THEME="${XCURSOR_THEME:-Adwaita}"
 export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
 
+# Snap desktop entries (/var/lib/snapd/desktop) sit outside the default XDG
+# data dirs and this session inherits no XDG_DATA_DIRS at all, so launchers
+# (rofi drun, etc.) never saw snap apps; add the dir for every app we start.
+case ":${XDG_DATA_DIRS:-}:" in
+    *:/var/lib/snapd/desktop:*) ;;
+    *) export XDG_DATA_DIRS="${XDG_DATA_DIRS:-$HOME/.local/share:/usr/local/share:/usr/share}:/var/lib/snapd/desktop" ;;
+esac
+
 # Re-apply the saved display scaling (state written by
 # nw-omarchy-cycle-scaling). The factor is Hyprland-style (1.25 = everything
 # bigger); xrandr --scale is panel/factor, so invert it here.

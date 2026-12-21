@@ -20,6 +20,14 @@ case ${LC_ALL:-${LANG:-}} in
     *) export LC_ALL=C.UTF-8 ;;
 esac
 
+# Snap desktop entries live in /var/lib/snapd/desktop, which is outside the
+# default XDG data dirs, so rofi's drun never saw them (and this session
+# leaves XDG_DATA_DIRS unset entirely); add the dir explicitly.
+case ":${XDG_DATA_DIRS:-}:" in
+    *:/var/lib/snapd/desktop:*) ;;
+    *) export XDG_DATA_DIRS="${XDG_DATA_DIRS:-$HOME/.local/share:/usr/local/share:/usr/share}:/var/lib/snapd/desktop" ;;
+esac
+
 BACK_TO_EXIT=false
 
 back_to() {
@@ -616,14 +624,89 @@ show_system_menu() {
     esac
 }
 
+#─── App list + visibility check ───────────────────────────────────────
+# Every launchable desktop entry across the XDG dirs plus the snapd dir, as
+# "name<US>id" lines; NoDisplay/Hidden entries are skipped here (the app-check
+# view shows them tagged instead).
+list_desktop_apps() {
+    local d f id name
+    for d in "$HOME/.local/share/applications" \
+             "/var/lib/snapd/desktop/applications" \
+             "/usr/local/share/applications" \
+             "/usr/share/applications"; do
+        [ -d "$d" ] || continue
+        for f in "$d"/*.desktop; do
+            [ -f "$f" ] || continue
+            id=${f##*/}; id=${id%.desktop}
+            grep -qE '^(NoDisplay|Hidden)[[:space:]]*=[[:space:]]*true' "$f" && continue
+            name=$(sed -n 's/^Name=//p' "$f" | head -n1)
+            [ -n "$name" ] && printf '%s\x1f%s\n' "$name" "$id"
+        done
+    done
+}
+
+# Read-only view of every desktop entry the menus can see, grouped by source
+# dir, with NoDisplay/Hidden ones tagged — the way to answer "where is my
+# app / why doesn't it show up?".
+show_appcheck() {
+    local d f id name tag n out=""
+    for d in "$HOME/.local/share/applications" \
+             "/var/lib/snapd/desktop/applications" \
+             "/usr/local/share/applications" \
+             "/usr/share/applications"; do
+        [ -d "$d" ] || continue
+        n=0
+        out+="== $d"$'\n'
+        for f in "$d"/*.desktop; do
+            [ -f "$f" ] || continue
+            id=${f##*/}; id=${id%.desktop}
+            name=$(sed -n 's/^Name=//p' "$f" | head -n1)
+            [ -n "$name" ] || continue
+            tag=""
+            grep -qE '^(NoDisplay|Hidden)[[:space:]]*=[[:space:]]*true' "$f" && tag="   [hidden from menus]"
+            out+="  $name  ($id)$tag"$'\n'
+            n=$((n + 1))
+        done
+        out+="  ($n entries)"$'\n\n'
+    done
+    menu "App check" "$out" >/dev/null
+    back_to show_main_menu
+}
+
 #─── Top-level ────────────────────────────────────────────────────────
+# Sections first, then the app-check entry, then every installed app, so
+# typing in the root menu filters apps too (the merged-menu behaviour from
+# ec3ab40). Sections are matched on their exact icon+word line; anything
+# else is an app name and launches via its desktop id.
 show_main_menu() {
-    go_to_menu "$(menu "Go" $'\U000F003B  Apps\n\U000F09D1  Learn\n\U000F14DE  Trigger\n\uEBCF  Style\n\uE615  Setup\n\U000F0249  Install\n\U000F0B4C  Remove\n\uF021  Update\n\uEA74  About\n\uF011  System')"
+    local sections apps choice id us=$'\x1f'
+    sections=$'\U000F003B  Apps\n\U000F09D1  Learn\n\U000F14DE  Trigger\n\uEBCF  Style\n\uE615  Setup\n\U000F0249  Install\n\U000F0B4C  Remove\n\uF021  Update\n\uEA74  About\n\uF011  System'
+    apps=$(list_desktop_apps | sort -t"$us" -k1,1f -u | cut -d"$us" -f1)
+    choice=$(menu "Go" "$(printf '%s\n%s\n%s' "$sections" $'\U000F002  Check apps' "$apps")")
+    [ -z "$choice" ] && return 0
+    case "$choice" in
+        $'\U000F003B  Apps')      go_to_menu apps ;;
+        $'\U000F09D1  Learn')     go_to_menu learn ;;
+        $'\U000F14DE  Trigger')   go_to_menu trigger ;;
+        $'\uEBCF  Style')         go_to_menu style ;;
+        $'\uE615  Setup')         go_to_menu setup ;;
+        $'\U000F0249  Install')   go_to_menu install ;;
+        $'\U000F0B4C  Remove')    go_to_menu remove ;;
+        $'\uF021  Update')        go_to_menu update ;;
+        $'\uEA74  About')         show_about ;;
+        $'\uF011  System')        show_system_menu ;;
+        $'\U000F002  Check apps') show_appcheck ;;
+        *)
+            id=$(list_desktop_apps | awk -F"$us" -v n="$choice" '$1 == n { print $2; exit }')
+            [ -n "$id" ] && gtk-launch "$id"
+            ;;
+    esac
 }
 
 go_to_menu() {
     case "${1,,}" in
         *apps*)         rofi -show drun ;;
+        *check*)        show_appcheck ;;
         *learn*)        show_learn_menu ;;
         *trigger*)      show_trigger_menu ;;
         *toggle*)       show_toggle_menu ;;
