@@ -1,3 +1,30 @@
 #!/usr/bin/env bash
-# Audio control TUI (wiremix). Parity with omarchy-launch-audio.
-exec nw-omarchy-launch-or-focus-tui wiremix
+# Volume control — rofi menu. Parity with omarchy-launch-audio.
+# The old version launched wiremix, which is not installed on this laptop;
+# pactl covers mute/volume with no extra packages.
+set -u
+
+MOUSE=(-hover-select -me-select-entry '' -me-accept-entry MousePrimary)
+sink=@DEFAULT_SINK@
+
+vol=$(pactl get-sink-volume "$sink" | grep -oE '[0-9]+%' | head -1)
+mute=$(pactl get-sink-mute "$sink" | awk '{ print $2 }')
+
+choice=$(printf '%s\n' \
+    "󰕾  Volume +10%" \
+    "󰖀  Volume -10%" \
+    "󰝟  Toggle mute (now: $mute)" \
+    "󰝟  0%" \
+    "󰖀  50%" \
+    "󰕾  100%" \
+    "󰕾  Current: $vol" \
+    | rofi -dmenu -i -p "audio" "${MOUSE[@]}")
+
+case "$choice" in
+    *"+10%"*)   pactl set-sink-volume "$sink" +10% ;;
+    *"-10%"*)   pactl set-sink-volume "$sink" -10% ;;
+    *"[Tt]oggle mute"*) pactl set-sink-mute "$sink" toggle ;;
+    *" 0%"*)    pactl set-sink-volume "$sink" 0% ;;
+    *" 50%"*)   pactl set-sink-volume "$sink" 50% ;;
+    *" 100%"*)  pactl set-sink-volume "$sink" 100% ;;
+esac

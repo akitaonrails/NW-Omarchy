@@ -1,4 +1,46 @@
 #!/usr/bin/env bash
-# Bluetooth control TUI (bluetui). Parity with omarchy-launch-bluetooth.
-rfkill unblock bluetooth 2>/dev/null || true
-exec nw-omarchy-launch-or-focus-tui bluetui
+# Bluetooth control — rofi menu. Parity with omarchy-launch-bluetooth.
+# The old version launched bluetui, which is not installed on this laptop;
+# bluetoothctl + rofi cover adapter power and paired devices with no
+# extra packages.
+set -u
+
+MOUSE=(-hover-select -me-select-entry '' -me-accept-entry MousePrimary)
+
+powered=$(bluetoothctl show 2>/dev/null | awk '/Powered:/ { print $2 }')
+
+menu_rows() {
+    if [ "$powered" = "yes" ]; then
+        printf '%s\n' "󰂯  Adapter on — toggle off"
+    else
+        printf '%s\n' "󰂯  Adapter off — power on"
+    fi
+    bluetoothctl devices 2>/dev/null | while read -r _ mac rest; do
+        [ -n "$mac" ] && printf '%s  ( %s )\n' "$rest" "$mac"
+    done
+}
+
+choice=$(menu_rows | rofi -dmenu -i -p "bluetooth" "${MOUSE[@]}")
+[ -z "$choice" ] && exit 0
+
+case "$choice" in
+    *"toggle off"*)
+        bluetoothctl power off >/dev/null 2>&1
+        ;;
+    *"power on"*)
+        bluetoothctl power on >/dev/null 2>&1
+        ;;
+    *"("*)
+        mac=${choice##*\( }
+        mac=${mac%% \)*}
+        connected=$(bluetoothctl info "$mac" 2>/dev/null |
+                        awk '/Connected:/ { print $2 }')
+        if [ "$connected" = "yes" ]; then
+            bluetoothctl disconnect "$mac" >/dev/null 2>&1
+            notify-send -u low "  Bluetooth" "Disconnected $mac"
+        else
+            bluetoothctl connect "$mac" >/dev/null 2>&1 ||
+                notify-send -u critical "  Bluetooth" "Could not connect to $mac"
+        fi
+        ;;
+esac

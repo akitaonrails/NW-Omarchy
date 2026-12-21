@@ -1,19 +1,71 @@
 #!/usr/bin/env bash
-# nw-omarchy-lock — Hyprland-ish lock screen via i3lock-color.
-# Plain solid-color lock for now; v2 can add screenshot+blur background.
+# nw-omarchy-lock — lock screen mirroring the Omarchy login greeter.
+# The greeter (Quickshell Splash.qml on a hidden Hyprland) is a solid theme
+# background with the Omarchy wordmark centred and the unlock field under
+# it — no wallpaper, no clock ring. i3lock can't draw that itself, so bake
+# a screen-sized PNG (solid background + wordmark above centre) and let
+# i3lock paint its centred clock just below the wordmark, echoing the
+# greeter's logo-over-field stack. Falls back to a flat solid colour when
+# the wordmark or the compositor tools are unavailable.
 
 set -euo pipefail
 
-exec i3lock \
-    -n \
-    --insidever-color=00000000 --ringver-color=94e2d5ff \
-    --insidewrong-color=00000000 --ringwrong-color=f38ba8ff \
-    --inside-color=00000000     --ring-color=89b4faff \
-    --line-color=00000000       --separator-color=00000000 \
-    --keyhl-color=89b4faff      --bshl-color=f38ba8ff \
-    --time-color=cdd6f4ff       --date-color=6c7086ff \
-    --layout-color=cdd6f4ff     --greeter-color=cdd6f4ff \
-    --indicator --clock \
-    --time-str="%H:%M:%S" \
-    --date-str="%a %d %b %Y" \
-    --color=1e1e2e
+colors_file=""
+for cand in "$HOME/.local/state/omarchy/current/theme/polybar-colors.ini" \
+            "$HOME/.config/omarchy/current/theme/polybar-colors.ini"; do
+    [ -f "$cand" ] && { colors_file="$cand"; break; }
+done
+get_color() {
+    local val=""
+    [ -n "$colors_file" ] && \
+        val=$(awk -F' *= *' "/^$1[[:space:]]*=/ {print \$2; exit}" "$colors_file" 2>/dev/null)
+    printf '%s' "${val:-$2}"
+}
+bg=$(get_color background '#1e1e2e')
+fg=$(get_color foreground '#cdd6f4')
+dim=$(get_color overlay0 '#6c7086')
+alert=$(get_color alert '#f38ba8')
+accent=$(get_color primary '')
+[ -n "$accent" ] || accent="$fg"
+
+lock_args=(-n --clock
+    --time-color="${fg#\#}" --date-color="${dim#\#}"
+    --keyhl-color="${fg#\#}" --bshl-color="${alert#\#}"
+    --insidever-color=00000000 --ringver-color=00000000
+    --insidewrong-color=00000000 --ringwrong-color=00000000
+    --inside-color=00000000 --ring-color=00000000
+    --line-color=00000000 --separator-color=00000000
+    --time-str="%H:%M" --date-str="%a %d %b %Y"
+    --color="${bg#\#}")
+
+# Wordmark centred at 38% height, so i3lock's centred clock lands ~40px
+# under it — where the greeter puts its unlock field.
+img=""
+if command -v rsvg-convert >/dev/null 2>&1 && [ -f /usr/share/omarchy/logo.svg ]; then
+    if command -v xdpyinfo >/dev/null 2>&1; then
+        dims=$(xdpyinfo | awk '/dimensions/{print $2; exit}')
+    else
+        dims="1920x1080"
+    fi
+    W=${dims%x*}; H=${dims#*x}
+    LW=$(( W > 890 ? 810 : W - 80 ))
+    LH=$(( LW * 285 / 1215 ))
+    ytop=$(( H * 38 / 100 - LH / 2 ))
+    CONV=""
+    command -v magick >/dev/null 2>&1 && CONV=magick
+    [ -z "$CONV" ] && command -v convert >/dev/null 2>&1 && CONV=convert
+    # logo.svg is untinted (Quickshell colours it at render time), so
+    # recolour the wordmark to the theme accent before compositing.
+    if [ -n "$CONV" ] &&
+       rsvg-convert -w "$LW" /usr/share/omarchy/logo.svg > /tmp/nw-lock-logo.png 2>/dev/null &&
+       "$CONV" /tmp/nw-lock-logo.png -background none -fill "$accent" \
+           -colorize 100 /tmp/nw-lock-logo-tinted.png 2>/dev/null &&
+       "$CONV" -size "${W}x${H}" xc:"${bg}" /tmp/nw-lock-logo-tinted.png \
+           -gravity North -geometry "+0+${ytop}" -composite \
+           /tmp/nw-lock-bg.png 2>/dev/null; then
+        img=/tmp/nw-lock-bg.png
+    fi
+fi
+[ -n "$img" ] && lock_args+=(--image "$img")
+
+exec i3lock "${lock_args[@]}"

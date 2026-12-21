@@ -38,15 +38,18 @@ toggle_existing_menu() {
 ROFI_MOUSE=(-hover-select -me-select-entry '' -me-accept-entry MousePrimary)
 
 menu() {
-    local prompt="$1" options="$2" extra="${3:-}" preselect="${4:-}"
-    local args=(-dmenu -i -no-fixed-num-lines "${ROFI_MOUSE[@]}" -p "${prompt}…")
+    local prompt="$1" options="$2" extra="${3:-}" preselect="${4:-}" fold="${5:-}"
+    local args=(-dmenu -i "${ROFI_MOUSE[@]}" -p "${prompt}…")
+    # fold=N pins the list to N rows (entries below stay hidden until the
+    # user types or scrolls); otherwise the list auto-sizes to all entries.
+    if [ -n "$fold" ]; then args+=(-lines "$fold"); else args+=(-no-fixed-num-lines); fi
     [ -n "$extra" ] && read -r -a x <<<"$extra" && args+=("${x[@]}")
     if [ -n "$preselect" ]; then
         local idx
         idx=$(echo -e "$options" | grep -nxF "$preselect" | head -1 | cut -d: -f1)
         [ -n "$idx" ] && args+=(-selected-row "$((idx - 1))")
     fi
-    args+=(-theme-str "window { width: 600px; } listview { lines: 12; } * { font: \"JetBrainsMono Nerd Font Mono 18\"; }")
+    args+=(-theme-str "window { width: 600px; } listview { lines: ${fold:-12}; } * { font: \"JetBrainsMono Nerd Font Mono 18\"; }")
     echo -e "$options" | rofi "${args[@]}"
 }
 
@@ -62,7 +65,7 @@ aur_install_and_launch() { present_terminal "echo 'Installing $1 from AUR...'; o
 
 #─── Learn ─────────────────────────────────────────────────────────────
 show_learn_menu() {
-    case $(menu "Learn" $'  Keybindings\n  Omarchy\n  Hyprland\n�  Arch\n  Neovim\n�  Bash') in
+    case $(menu "Learn" $'  Keybindings\n  Omarchy\n  Hyprland\n󰣇  Arch\n  Neovim\n󱆃  Bash') in
         *Keybindings*) nw-omarchy-menu-keybindings ;;
         *Omarchy*)   nw-omarchy-launch-webapp "https://learn.omacom.io/2/the-omarchy-manual" ;;
         *Hyprland*)  nw-omarchy-launch-webapp "https://wiki.hypr.land/" ;;
@@ -75,7 +78,7 @@ show_learn_menu() {
 
 #─── Trigger ───────────────────────────────────────────────────────────
 show_trigger_menu() {
-    case $(menu "Trigger" $'  Capture\n  Share\n�  Toggle\n  Hardware') in
+    case $(menu "Trigger" $'  Capture\n  Share\n󰔎  Toggle\n  Hardware') in
         *Capture*)  show_capture_menu ;;
         *Share*)    show_share_menu ;;
         *Toggle*)   show_toggle_menu ;;
@@ -85,7 +88,7 @@ show_trigger_menu() {
 }
 
 show_capture_menu() {
-    case $(menu "Capture" $'  Screenshot\n  Screenrecord\n���  Color') in
+    case $(menu "Capture" $'  Screenshot\n  Screenrecord\n󰃉  Color') in
         *Screenshot*)   nw-omarchy-cmd-screenshot region ;;
         *Screenrecord*) show_screenrecord_menu ;;
         *Color*)
@@ -149,7 +152,7 @@ show_share_menu() {
 }
 
 show_toggle_menu() {
-    local options=$'�  Screensaver\n�  Nightlight\n�  Idle Lock\n���  Top Bar\n�  Workspace Layout\n�  Window Gaps'
+    local options=$'󱄄  Screensaver\n󰔎  Nightlight\n󱫖  Idle Lock\n󰍜  Top Bar\n󱂬  Workspace Layout\n󰹳  Window Gaps'
     case $(menu "Toggle" "$options") in
         *Screensaver*) nw-omarchy-toggle-screensaver ;;
         *Nightlight*)  nw-omarchy-toggle-nightlight ;;
@@ -162,11 +165,11 @@ show_toggle_menu() {
 }
 
 show_hardware_menu() {
-    local options=$'�  Laptop Display'
+    local options=$'󰛧  Laptop Display'
     if command -v omarchy-hw-hybrid-gpu >/dev/null && omarchy-hw-hybrid-gpu; then
-        options="$options"$'\n�  Hybrid GPU'
+        options="$options"$'\n󱎶  Hybrid GPU'
     fi
-    options="$options"$'\n�  Touchpad\n���  Display Scaling'
+    options="$options"$'\n󰟸  Touchpad\n󰍹  Display Scaling'
     case $(menu "Hardware" "$options") in
         *Laptop*)      nw-omarchy-monitor-internal toggle ;;
         *Touchpad*)    nw-omarchy-toggle-touchpad ;;
@@ -178,7 +181,7 @@ show_hardware_menu() {
 
 #─── Appearance (omarchy4 root label; route kept as *style*) ──────────
 show_style_menu() {
-    case $(menu "Appearance" $'�  Theme\n  Font\n  Background\n�  Compositor\n�  Screensaver\n  About Text') in
+    case $(menu "Appearance" $'󰏘  Theme\n  Font\n  Background\n󰕧  Compositor\n󱄄  Screensaver\n  About Text') in
         *Theme*)       show_theme_menu ;;
         *Font*)        show_font_menu ;;
         *Background*)  show_background_menu ;;
@@ -198,8 +201,8 @@ strip_icon()  { sed -E 's/^[^[:space:]]+[[:space:]]+//'; }
 show_theme_menu() {
     local current options choice theme
     current=$(cat "$HOME/.local/state/omarchy/current/theme.name" 2>/dev/null || echo "")
-    options=$(omarchy-theme-list 2>/dev/null | prefix_icon "󰸌")
-    choice=$(menu "Theme" "$options" "" "󰸌  $current")
+    options=$(omarchy-theme-list 2>/dev/null | prefix_icon "󰏘")
+    choice=$(menu "Theme" "$options" "" "󰏘  $current")
     [ -z "$choice" ] && { back_to show_style_menu; return; }
     theme=$(printf '%s\n' "$choice" | strip_icon)
     [ "$theme" != "$current" ] && omarchy-theme-set "$theme"
@@ -229,7 +232,7 @@ show_font_menu() {
 
 #─── Setup ─────────────────────────────────────────────────────────────
 show_setup_menu() {
-    local options=$'  Audio\n  Wifi\n���  Bluetooth\n�  Power Profile\n�  System Sleep\n���  Monitors\n  Keybindings\n  Input\n�  DNS\n�  Security\n�  Config'
+    local options=$'  Audio\n  Wifi\n󰂯  Bluetooth\n󰔇  Power Profile\n󰤅  System Sleep\n󰍹  Monitors\n  Keybindings\n  Input\n󰱴  DNS\n󰒃  Security\n󰑐  Config'
     case $(menu "Setup" "$options") in
         *Audio*)       nw-omarchy-launch-audio ;;
         *Wifi*)        nw-omarchy-launch-wifi ;;
@@ -257,7 +260,7 @@ show_setup_power_menu() {
 }
 
 show_setup_security_menu() {
-    case $(menu "Security" $'���  Fingerprint\n  Fido2') in
+    case $(menu "Security" $'󰈷  Fingerprint\n  Fido2') in
         *Fingerprint*) present_terminal omarchy-setup-fingerprint ;;
         *Fido2*)       present_terminal omarchy-setup-fido2 ;;
         *) show_setup_menu ;;
@@ -265,7 +268,7 @@ show_setup_security_menu() {
 }
 
 show_setup_config_menu() {
-    case $(menu "Config" $'  Defaults\n���  Bspwm\n���  Sxhkd\n�  Picom\n���  Polybar\n���  Rofi\n���  Dunst\n�  XCompose') in
+    case $(menu "Config" $'  Defaults\n󰍜  Bspwm\n󰌌  Sxhkd\n󰕧  Picom\n󰍜  Polybar\n󰌧  Rofi\n󰎟  Dunst\n󰞅  XCompose') in
         *Defaults*) open_in_editor "$HOME/.config/uwsm/default" ;;
         *Bspwm*)    open_in_editor "$HOME/.config/bspwm/bspwmrc" && nw-omarchy-restart-bspwm ;;
         *Sxhkd*)    open_in_editor "$HOME/.config/sxhkd/sxhkdrc" && nw-omarchy-restart-sxhkd ;;
@@ -280,12 +283,12 @@ show_setup_config_menu() {
 
 show_setup_system_menu() {
     local options=$''
-    if omarchy-toggle-enabled suspend-off; then options="$options"$'�  Enable Suspend'
-    else options="$options"$'�  Disable Suspend'; fi
+    if omarchy-toggle-enabled suspend-off; then options="$options"$'󰒲  Enable Suspend'
+    else options="$options"$'󰒲  Disable Suspend'; fi
     if command -v omarchy-hibernation-available >/dev/null && omarchy-hibernation-available; then
-        options="$options"$'\n�  Disable Hibernate'
+        options="$options"$'\n󰤁  Disable Hibernate'
     else
-        options="$options"$'\n�  Enable Hibernate'
+        options="$options"$'\n󰤁  Enable Hibernate'
     fi
     case $(menu "System" "$options") in
         *Suspend*)             omarchy-toggle-suspend ;;
@@ -297,7 +300,7 @@ show_setup_system_menu() {
 
 #─── Install ───────────────────────────────────────────────────────────
 show_install_menu() {
-    case $(menu "Install" $'�  Package\n�  Browser\n�  AUR\n  Web App\n  TUI\n  Service\n  Style\n�  Development\n  Editor\n  Terminal\n�  AI\n���  Windows\n  Gaming') in
+    case $(menu "Install" $'󰣇  Package\n󰣇  Browser\n󰣇  AUR\n  Web App\n  TUI\n  Service\n  Style\n󰵮  Development\n  Editor\n  Terminal\n󱚤  AI\n󰍲  Windows\n  Gaming') in
         *Package*)     terminal -e omarchy-pkg-install ;;
         *Browser*)     show_install_browser_menu ;;
         *AUR*)         terminal -e omarchy-pkg-aur-install ;;
@@ -330,7 +333,7 @@ show_install_browser_menu() {
 }
 
 show_install_service_menu() {
-    case $(menu "Service" $'  Dropbox\n  Tailscale\n�  NordVPN [AUR]\n���  ONCE\n�  Bitwarden\n󰢁  1Password\n󰭹  Signal') in
+    case $(menu "Service" $'  Dropbox\n  Tailscale\n󱇱  NordVPN [AUR]\n󰏖  ONCE\n󰟵  Bitwarden\n󰢁  1Password\n󰭹  Signal') in
         *Dropbox*)   present_terminal omarchy-install-dropbox ;;
         *Tailscale*) present_terminal omarchy-install-tailscale ;;
         *NordVPN*)   present_terminal omarchy-install-nordvpn ;;
@@ -368,7 +371,7 @@ show_install_ai_menu() {
     ollama_pkg=$( (command -v nvidia-smi &>/dev/null && echo ollama-cuda) ||
                   (command -v rocminfo  &>/dev/null && echo ollama-rocm) ||
                   echo ollama )
-    case $(menu "AI" $'�  LM Studio\n�  Ollama\n�  Crush') in
+    case $(menu "AI" $'󱚤  LM Studio\n󱚤  Ollama\n󱚤  Crush') in
         *Studio*) install "LM Studio" "lmstudio-bin" ;;
         *Ollama*) install "Ollama" "$ollama_pkg" ;;
         *Crush*)  install "Crush" "crush-bin" ;;
@@ -377,7 +380,7 @@ show_install_ai_menu() {
 }
 
 show_install_gaming_menu() {
-    case $(menu "Gaming" $'  Steam\n�  NVIDIA GeForce NOW\n  RetroArch [AUR]\n���  Minecraft\n�  Xbox Controller [AUR]') in
+    case $(menu "Gaming" $'  Steam\n󰢹  NVIDIA GeForce NOW\n  RetroArch [AUR]\n󰍳  Minecraft\n󰖺  Xbox Controller [AUR]') in
         *Steam*)     present_terminal omarchy-install-steam ;;
         *GeForce*)   present_terminal omarchy-install-geforce-now ;;
         *RetroArch*) aur_install_and_launch "RetroArch" "retroarch retroarch-assets libretro libretro-fbneo" "com.libretro.RetroArch.desktop" ;;
@@ -388,7 +391,7 @@ show_install_gaming_menu() {
 }
 
 show_install_style_menu() {
-    case $(menu "Style" $'�  Theme\n  Background\n  Font') in
+    case $(menu "Style" $'󰏘  Theme\n  Background\n  Font') in
         *Theme*)      present_terminal omarchy-theme-install ;;
         *Background*) omarchy-theme-bg-install ;;
         *Font*)       show_install_font_menu ;;
@@ -409,7 +412,7 @@ show_install_font_menu() {
 }
 
 show_install_development_menu() {
-    case $(menu "Development" $'�  Ruby on Rails\n  Docker DB\n  JavaScript\n  Go\n  PHP\n  Python\n  Elixir\n  Zig\n  Rust\n  Java\n  .NET\n  OCaml\n  Clojure\n  Scala') in
+    case $(menu "Development" $'󰫏  Ruby on Rails\n  Docker DB\n  JavaScript\n  Go\n  PHP\n  Python\n  Elixir\n  Zig\n  Rust\n  Java\n  .NET\n  OCaml\n  Clojure\n  Scala') in
         *Rails*)      present_terminal "omarchy-install-dev-env ruby" ;;
         *Docker*)     present_terminal omarchy-install-docker-dbs ;;
         *JavaScript*) show_install_javascript_menu ;;
@@ -456,7 +459,7 @@ show_install_elixir_menu() {
 
 #─── Remove ────────────────────────────────────────────────────────────
 show_remove_menu() {
-    case $(menu "Remove" $'�  Package\n  Web App\n  TUI\n�  Development\n���  Preinstalls\n�  Theme\n���  Windows\n���  Fingerprint\n  Fido2') in
+    case $(menu "Remove" $'󰣇  Package\n  Web App\n  TUI\n󰵮  Development\n󰏓  Preinstalls\n󰏘  Theme\n󰍲  Windows\n󰈷  Fingerprint\n  Fido2') in
         *Package*)     terminal -e omarchy-pkg-remove ;;
         *Web*)         present_terminal omarchy-webapp-remove ;;
         *TUI*)         present_terminal omarchy-tui-remove ;;
@@ -471,7 +474,7 @@ show_remove_menu() {
 }
 
 show_remove_development_menu() {
-    case $(menu "Development" $'�  Ruby on Rails\n  JavaScript\n  Go\n  PHP\n  Python\n  Elixir\n  Zig\n  Rust\n  Java\n  .NET\n  OCaml\n  Clojure\n  Scala') in
+    case $(menu "Development" $'󰫏  Ruby on Rails\n  JavaScript\n  Go\n  PHP\n  Python\n  Elixir\n  Zig\n  Rust\n  Java\n  .NET\n  OCaml\n  Clojure\n  Scala') in
         *Rails*)      present_terminal "omarchy-remove-dev-env ruby" ;;
         *JavaScript*) show_remove_javascript_menu ;;
         *Go*)         present_terminal "omarchy-remove-dev-env go" ;;
@@ -517,7 +520,7 @@ show_remove_elixir_menu() {
 
 #─── Update ────────────────────────────────────────────────────────────
 show_update_menu() {
-    case $(menu "Update" $'  Omarchy\n�  Channel\n�  Config\n�  Extra Themes\n  Process\n  Hardware\n  Firmware\n  Password\n  Timezone\n  Time') in
+    case $(menu "Update" $'  Omarchy\n󰔫  Channel\n󰑐  Config\n󰏘  Extra Themes\n  Process\n  Hardware\n  Firmware\n  Password\n  Timezone\n  Time') in
         *Omarchy*)  present_terminal omarchy-update ;;
         *Channel*)  show_update_channel_menu ;;
         *Config*)   show_update_config_menu ;;
@@ -545,7 +548,7 @@ show_update_channel_menu() {
 }
 
 show_update_process_menu() {
-    case $(menu "Restart" $'���  Bspwm\n���  Sxhkd\n�  Picom\n���  Polybar\n���  Dunst') in
+    case $(menu "Restart" $'󰍜  Bspwm\n󰌌  Sxhkd\n󰕧  Picom\n󰍜  Polybar\n󰎟  Dunst') in
         *Bspwm*)   nw-omarchy-restart-bspwm ;;
         *Sxhkd*)   nw-omarchy-restart-sxhkd ;;
         *Picom*)   nw-omarchy-restart-picom ;;
@@ -556,7 +559,7 @@ show_update_process_menu() {
 }
 
 show_update_config_menu() {
-    case $(menu "Use default config" $'���  Bspwm\n���  Sxhkd\n�  Picom\n���  Polybar\n���  Rofi\n�  Plymouth\n  Tmux') in
+    case $(menu "Use default config" $'󰍜  Bspwm\n󰌌  Sxhkd\n󰕧  Picom\n󰍜  Polybar\n󰌧  Rofi\n󱣴  Plymouth\n  Tmux') in
         *Bspwm*)    present_terminal nw-omarchy-refresh-bspwm ;;
         *Sxhkd*)    present_terminal nw-omarchy-refresh-sxhkd ;;
         *Picom*)    present_terminal nw-omarchy-refresh-picom ;;
@@ -569,7 +572,7 @@ show_update_config_menu() {
 }
 
 show_update_hardware_menu() {
-    case $(menu "Restart" $'  Audio\n  Wi-Fi\n���  Bluetooth\n�  Trackpad') in
+    case $(menu "Restart" $'  Audio\n  Wi-Fi\n󰂯  Bluetooth\n󰟸  Trackpad') in
         *Audio*)     present_terminal omarchy-restart-pipewire ;;
         *Wi-Fi*)     present_terminal omarchy-restart-wifi ;;
         *Bluetooth*) present_terminal omarchy-restart-bluetooth ;;
@@ -591,12 +594,12 @@ show_about() { nw-omarchy-launch-about; }
 
 show_system_menu() {
     # About first — parity with omarchy4's system menu (system.about).
-    local options=$'  About\n�  Screensaver\n���  Lock'
-    if ! omarchy-toggle-enabled suspend-off 2>/dev/null; then options="$options"$'\n�  Suspend'; fi
+    local options=$'  About\n󱄄  Screensaver\n󰌾  Lock'
+    if ! omarchy-toggle-enabled suspend-off 2>/dev/null; then options="$options"$'\n󰒲  Suspend'; fi
     if command -v omarchy-hibernation-available >/dev/null && omarchy-hibernation-available; then
-        options="$options"$'\n�  Hibernate'
+        options="$options"$'\n󰤁  Hibernate'
     fi
-    options="$options"$'\n���  Logout\n�  Restart\n�  Shutdown'
+    options="$options"$'\n󰍃  Logout\n󰜉  Restart\n󰐥  Shutdown'
     case $(menu "System" "$options") in
         *About*)       show_about ;;
         *Screensaver*) nw-omarchy-launch-screensaver force ;;
@@ -636,9 +639,18 @@ list_desktop_apps() {
 
 show_main_menu() {
     local sections apps choice id us=$'\x1f'
-    sections=$'�  Appearance\n�  Trigger\n  Setup\n���  Install\n�  Remove\n  Update\n  Learn\n  System'
+        sections=$'󰏘  Appearance
+󱓞  Trigger
+  Setup
+󰉉  Install
+󰭌  Remove
+  Update
+󰧑  Learn
+  System'
     apps=$(list_desktop_apps | sort -t"$us" -k1,1f -u | cut -d"$us" -f1)
-    choice=$(menu "Go" "$(printf '%s\n%s' "$sections" "$apps")")
+    # 8 sections fill the fixed rows; apps stay below the fold and surface
+    # when the user types a search (or scrolls), like omarchy4's launcher.
+    choice=$(menu "Go" "$(printf '%s\n%s' "$sections" "$apps")" "" "" 8)
     [ -z "$choice" ] && return 0
     # Section entries carry a leading icon; match on the suffix so an app
     # whose name merely contains a section word still launches as an app.

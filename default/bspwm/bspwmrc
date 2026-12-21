@@ -184,8 +184,9 @@ pasystray               >/dev/null 2>&1 &
 
 # Desktop double-click → wallpaper menu. bspwm can't bind clicks on the
 # empty desktop and xbindkeys has no plain double-click syntax, so a tiny
-# X11 listener (src/nw-omarchy-desktop-dclick.c) watches root-window
-# ButtonPress events. Built on first boot if the binary is missing.
+# X11 listener (src/nw-omarchy-desktop-dclick.c) watches ButtonPress on
+# bspwm's per-output desktop window (selecting root gets BadAccess on this
+# server). Built on first boot if the binary is missing.
 DCLICK="$HOME/.local/share/nw-omarchy/bin/nw-omarchy-desktop-dclick"
 if [ ! -x "$DCLICK" ] && command -v cc >/dev/null 2>&1; then
     cc -O2 -o "$DCLICK" \
@@ -195,6 +196,10 @@ fi
 [ -x "$DCLICK" ] && \
     "$DCLICK" "$HOME/.local/share/nw-omarchy/bin/nw-omarchy-menu Background" \
         >/dev/null 2>&1 &
+
+# Bottom app dock (Omarchy 4 parity). plank lives in extra; this line is a
+# no-op until it is installed (sudo pacman -S plank).
+command -v plank >/dev/null 2>&1 && plank >/dev/null 2>&1 &
 
 # Accountable2You (snap) — a bare bspwm session runs no XDG-autostart
 # runner, and the snap's .desktop autostart only fires on full DEs, so

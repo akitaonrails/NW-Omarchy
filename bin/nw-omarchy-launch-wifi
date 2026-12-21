@@ -1,4 +1,38 @@
 #!/usr/bin/env bash
-# Wifi control TUI (impala). Parity with omarchy-launch-wifi.
+# Wifi picker — rofi list of nearby networks. Parity with omarchy-launch-wifi.
+# The old version launched impala, which is not installed on this laptop;
+# nmcli + rofi cover the same ground with no extra packages.
+set -u
+
+MOUSE=(-hover-select -me-select-entry '' -me-accept-entry MousePrimary)
+
 rfkill unblock wifi 2>/dev/null || true
-exec nw-omarchy-launch-or-focus-tui impala
+
+# One row per network (strongest band first), connected ones marked.
+list_networks() {
+    nmcli -t -f ACTIVE,SSID,SIGNAL,SECURITY device wifi list 2>/dev/null |
+        sort -t: -k3,3nr |
+        awk -F: '!seen[$2]++ {
+            tag = ($1 == "yes") ? "  ✓" : ""
+            sec = ($4 == "") ? "open" : $4
+            printf "%s%s  %s%%  %s\n", $2, tag, $3, sec
+        }'
+}
+
+choice=$(list_networks | rofi -dmenu -i -p "wifi" "${MOUSE[@]}")
+[ -z "$choice" ] && exit 0
+
+ssid=${choice%%  *}
+sec=$(nmcli -t -f SSID,SECURITY device wifi list 2>/dev/null |
+          awk -F: -v s="$ssid" '$1 == s { print $2; exit }')
+
+if [ -n "$sec" ]; then
+    pw=$(rofi -dmenu -password -p "$ssid" "${MOUSE[@]}")
+    [ -z "$pw" ] && exit 0
+    nmcli device wifi connect "$ssid" password "$pw" >/dev/null 2>&1 ||
+        exec nw-omarchy-launch-floating-terminal nmtui
+else
+    nmcli device wifi connect "$ssid" >/dev/null 2>&1 ||
+        exec nw-omarchy-launch-floating-terminal nmtui
+fi
+notify-send -u low "  Wifi" "Connected to $ssid"
