@@ -39,13 +39,13 @@ super + shift + b
 super + shift + alt + b
     nw-omarchy-launch-browser --private
 
-# Files
+# Files (omarchy4's file manager is folio; nautilus is not installed here)
 super + shift + f
-    nw-omarchy-launch-or-focus nautilus "nautilus --new-window"
+    nw-omarchy-launch-or-focus folio "folio"
 
 # Files (cwd)
 super + shift + alt + f
-    sh -c 'nautilus --new-window "$(nw-omarchy-cmd-terminal-cwd)"'
+    sh -c 'folio "$(nw-omarchy-cmd-terminal-cwd)"'
 
 # Editor
 super + shift + n

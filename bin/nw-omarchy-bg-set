@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Set wallpaper for current session and update omarchy's
-# ~/.config/omarchy/current/background symlink so a subsequent omarchy-theme-*
-# refresh keeps it.
+# current/background symlink so a subsequent omarchy-theme-* refresh
+# keeps it.
 #
 # Usage: nw-omarchy-bg-set <path-to-image>
 
@@ -13,9 +13,11 @@ IMG="$1"
 
 feh --no-fehbg --bg-fill "$IMG"
 
-LINK="$HOME/.config/omarchy/current/background"
-if [ -L "$LINK" ] || [ ! -e "$LINK" ]; then
-    ln -sf "$IMG" "$LINK"
-fi
+# Omarchy keeps the live state under ~/.local/state/omarchy/current (older
+# releases used ~/.config/omarchy/current — that path no longer exists, and
+# ln into a missing directory would abort the script before the notify).
+LINK="$HOME/.local/state/omarchy/current/background"
+mkdir -p "$(dirname "$LINK")"
+ln -sfn "$IMG" "$LINK"
 
 notify-send -u low "  Background updated" "$(basename "$IMG")"

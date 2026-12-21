@@ -8,24 +8,32 @@
 # Emits icon + percentage with state-appropriate inline polybar color
 # tags (%{F#hex}…%{F-}) pulled from the rendered omarchy theme palette.
 
-set -e
-
 bat=/sys/class/power_supply/BAT0
 ac=/sys/class/power_supply/AC
 [ -d "$bat" ] || exit 0
 
-cap=$(<"$bat/capacity")
-status=$(<"$bat/status")
-ac_online=$(<"$ac/online" 2>/dev/null || echo 0)
+cap=$(cat "$bat/capacity" 2>/dev/null || echo 0)
+status=$(cat "$bat/status" 2>/dev/null || echo "Unknown")
+ac_online=$(cat "$ac/online" 2>/dev/null || echo 0)
 
-colors_file=$HOME/.config/omarchy/current/theme/polybar-colors.ini
+# Omarchy renders the theme palette into ~/.local/state (older releases put
+# it under ~/.config); accept either, and never die on a missing file —
+# this module must always print something for polybar.
+colors_file=""
+for cand in "$HOME/.local/state/omarchy/current/theme/polybar-colors.ini" \
+            "$HOME/.config/omarchy/current/theme/polybar-colors.ini"; do
+    [ -f "$cand" ] && { colors_file="$cand"; break; }
+done
 get_color() {
-    awk -F' *= *' "/^$1[[:space:]]*=/ {print \$2; exit}" "$colors_file" 2>/dev/null
+    local val=""
+    [ -n "$colors_file" ] && \
+        val=$(awk -F' *= *' "/^$1[[:space:]]*=/ {print \$2; exit}" "$colors_file" 2>/dev/null)
+    printf '%s' "${val:-$2}"
 }
-primary=$(get_color primary)
-secondary=$(get_color secondary)
-foreground=$(get_color foreground)
-alert=$(get_color alert)
+primary=$(get_color primary '#33ccff')
+secondary=$(get_color secondary '#a6e3a1')
+foreground=$(get_color foreground '#cdd6f4')
+alert=$(get_color alert '#f38ba8')
 
 ramps=(󰁺 󰁻 󰁼 󰁽 󰁾 󰁿 󰂀 󰂁 󰂂 󰁹)
 idx=$(( cap / 10 ))
