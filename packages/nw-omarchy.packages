@@ -22,7 +22,7 @@ rofi
 dunst
 
 # --- Lock screen / wallpaper / utilities ---
-i3lock-color-albertoos-bin (aur)  # successor of i3lock-color (removed from AUR under that name); provides i3lock-color
+i3lock-color-albertoos-git (aur)  # successor of i3lock-color (removed from AUR under that name); provides i3lock-color
 feh
 alacritty               # nw launch helpers use alacritty; Omarchy 4.x defaults to foot but still themes alacritty
 xorg-xinit              # xinit/startx for the greetd bspwm session launcher

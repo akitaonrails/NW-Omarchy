@@ -4,7 +4,7 @@
 
 set -euo pipefail
 
-exec i3lock-color \
+exec i3lock \
     -n \
     --insidever-color=00000000 --ringver-color=94e2d5ff \
     --insidewrong-color=00000000 --ringwrong-color=f38ba8ff \
