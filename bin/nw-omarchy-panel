@@ -1433,7 +1433,11 @@ class BluetoothPanel(Panel):
         ok, out = sh("bluetoothctl", "show")
         powered = "Powered: yes" in out if ok else False
         devices = {}
-        for line in sh_lines("bluetoothctl", "paired-devices"):
+        # bluez 5.86 removed the `paired-devices` command — the property
+        # filter on `devices` replaces it ("devices [Paired/Bonded/...]"),
+        # and the old call fails silently, leaving the list permanently
+        # empty on bluez 5.88.
+        for line in sh_lines("bluetoothctl", "devices", "Paired"):
             parts = line.split(" ", 2)
             if len(parts) == 3:
                 devices[parts[1]] = {"mac": parts[1], "name": parts[2],
@@ -1478,6 +1482,13 @@ class BluetoothPanel(Panel):
         self.connected_box.set_visible(bool(connected))
         clear_box(self.connected_box)
         clear_box(self.list_box)
+        if not devices:
+            # An empty list with no explanation reads as "broken" — say why
+            # and where to pair instead.
+            self.list_box.pack_start(label(
+                "No known devices — pair one in blueman-manager "
+                "(right-click the bar's bluetooth icon)", "row-caption"),
+                False, False, 4)
         for d in connected:
             self.connected_box.pack_start(self._dev_row(d), False, False, 0)
         if rest:
