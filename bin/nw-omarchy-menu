@@ -40,7 +40,11 @@ toggle_existing_menu() {
 # newline-separated entries on stdin and emits the chosen line on stdout.
 menu() {
     local prompt="$1" options="$2" extra="${3:-}" preselect="${4:-}"
-    local args=(-dmenu -i -no-fixed-num-lines -p "${prompt}…")
+    # Fixed-height listview (12 rows, capped via theme-str below) so long
+    # menus scroll instead of growing past the screen height and getting
+    # clipped — -no-fixed-num-lines would expand the window to fit every
+    # entry, which overflows once xrandr --scale shrinks the logical screen.
+    local args=(-dmenu -i -p "${prompt}…")
     # rofi accepts only on Enter by default; Omarchy's picker accepts a plain
     # click, so select on hover and let the primary mouse button accept.
     args+=(-hover-select -me-select-entry '' -me-accept-entry MousePrimary)
@@ -56,10 +60,17 @@ menu() {
     # rofi's theme-str parser matches quoted strings greedily (first quote to
     # last quote of the value), so two quoted properties in one -theme-str
     # swallow each other; give each quoted override its own -theme-str.
+    # xrandr --scale magnifies everything by the saved zoom factor, so shrink
+    # the picker's logical font by the same factor to keep its on-panel size
+    # constant (1.25 → 18/1.25 ≈ 14pt; the state file is written by
+    # nw-omarchy-cycle-scaling and re-applied at login by bspwmrc).
+    local zoom font_pt
+    zoom=$(cat "$HOME/.local/state/nw-omarchy/scaling" 2>/dev/null || echo 1.0)
+    font_pt=$(awk -v z="$zoom" 'BEGIN { if (z + 0 <= 0) z = 1; printf "%d", 18 / z + 0.5 }')
     args+=(-theme-str "window { width: 600px; }")
     args+=(-theme-str "listview { lines: 12; }")
     args+=(-theme-str "entry { placeholder: \"${prompt}…\"; }")
-    args+=(-theme-str "* { font: \"JetBrainsMono Nerd Font Mono 18\"; }")
+    args+=(-theme-str "* { font: \"JetBrainsMono Nerd Font Mono ${font_pt}\"; }")
     echo -e "$options" | rofi "${args[@]}"
 }
 
