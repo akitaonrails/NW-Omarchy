@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""nw-omarchy-picker — Omarchy-style visual pickers for themes and wallpapers.
+
+Omarchy 4's theme/background switchers are Quickshell image grids, and
+Quickshell needs Wayland — this is the X11 equivalent for the bspwm session:
+a GTK3 thumbnail grid in the same visual language as nw-omarchy-panel (same
+palette from the active theme's colors.toml, same rounded dark card).
+
+Usage:
+    nw-omarchy-picker background   # grid of the current theme's wallpapers
+    nw-omarchy-picker theme        # grid of all themes (preview images)
+
+Clicking a tile applies it (nw-omarchy-bg-set / omarchy-theme-set) and closes
+the window. Escape or clicking away also closes. The current wallpaper/theme
+is ringed in the accent color.
+
+Wallpaper thumbnails come from the theme's backgrounds dir; theme previews
+from ~/.cache/omarchy/theme-selector/previews (Omarchy caches them there;
+themes without a cached preview get a plain name tile).
+"""
+
+import os
+import subprocess
+import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+try:
+    gi.require_version("GdkPixbuf", "2.0")
+    from gi.repository import GdkPixbuf  # noqa: E402
+except ValueError:
+    GdkPixbuf = None
+
+PICKER_CLASS = "nw-omarchy-picker"
+MONO = "JetBrainsMono Nerd Font Mono"
+STATE = os.path.expanduser("~/.local/state/omarchy/current")
+THEMES_DIR = "/usr/share/omarchy/themes"
+PREVIEWS_DIR = os.path.expanduser("~/.cache/omarchy/theme-selector/previews")
+IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+TILE_W, TILE_H = 264, 149          # 16:9 thumbnails
+COLS = 3
+
+# ─────────────────────────── theme ────────────────────────────────────────
+
+
+def theme_colors():
+    """Same palette source as nw-omarchy-panel."""
+    c = {
+        "background": "#000000", "foreground": "#ffffff", "accent": "#8d8d8d",
+    }
+    try:
+        with open(os.path.join(STATE, "theme", "colors.toml"),
+                  encoding="utf-8") as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    k, v = k.strip().strip('"'), v.strip().strip('"')
+                    if k in c and v.startswith("#"):
+                        c[k] = v
+    except OSError:
+        pass
+    return c
+
+
+def rgba(hex_color, alpha=1.0):
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def darker(hex_color, factor=1.5):
+    h = hex_color.lstrip("#")
+    return "#" + "".join(
+        f"{int(max(0, min(255, int(h[i:i+2], 16) / factor))):02x}"
+        for i in (0, 2, 4))
+
+
+def css_for(c):
+    fg, bg, acc = c["foreground"], c["background"], c["accent"]
+    dim = darker(fg, 1.4)
+    return f"""
+window.{PICKER_CLASS} {{ background: transparent; }}
+.picker-root {{
+  background: {rgba(bg, 0.97)};
+  border: 1px solid {rgba(fg, 0.22)};
+  border-radius: 14px;
+  padding: 18px;
+  color: {fg};
+  font-family: "{MONO}", monospace;
+}}
+.picker-title {{ font-size: 15px; font-weight: bold; }}
+.picker-hint {{ font-size: 10px; color: {dim}; }}
+.close-btn {{
+  background: transparent; border: none; box-shadow: none;
+  color: {dim}; font-size: 14px; padding: 2px 8px;
+}}
+.close-btn:hover {{ background: {rgba(fg, 0.10)}; color: {fg};
+                   border-radius: 6px; }}
+.tile {{
+  background: {rgba(fg, 0.04)};
+  border: 2px solid transparent;
+  border-radius: 10px;
+}}
+.tile:hover {{ background: {rgba(fg, 0.10)}; }}
+.tile.current {{ border-color: {acc}; }}
+.tile-img {{ border-radius: 8px; }}
+.tile-name {{ font-size: 10px; color: {dim}; padding: 4px 2px 6px; }}
+.tile.current .tile-name {{ color: {fg}; font-weight: bold; }}
+.tile-placeholder {{
+  background: {rgba(fg, 0.06)}; border-radius: 8px;
+  font-size: 11px; color: {dim};
+}}
+scrolledwindow {{ background: transparent; border: none; }}
+scrollbar {{ background: transparent; }}
+scrollbar slider {{
+  background: {rgba(fg, 0.25)}; border-radius: 4px; min-width: 4px;
+}}
+"""
+
+
+# ─────────────────────────── helpers ──────────────────────────────────────
+
+
+def spawn_detached(cmd, env=None):
+    subprocess.Popen(["setsid"] + cmd, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                     env=env)
+
+
+def bspc_rule():
+    try:
+        subprocess.run(["bspc", "rule", "-a", PICKER_CLASS,
+                        "state=floating", "sticky=on"],
+                       capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def load_thumb(path, w, h):
+    """Scaled thumbnail; None when the file is missing or unloadable."""
+    if GdkPixbuf is None:
+        return None
+    try:
+        return GdkPixbuf.Pixbuf.new_from_file_at_scale(path, w, h, True)
+    except Exception as e:
+        print(f"picker: thumb failed for {path}: {e}", file=sys.stderr,
+              flush=True)
+        return None
+
+
+# ─────────────────────────── picker window ────────────────────────────────
+
+
+class Picker(Gtk.Window):
+    def __init__(self, mode):
+        super().__init__(type=Gtk.WindowType.TOPLEVEL)
+        self.mode = mode                    # "background" | "theme"
+        self.c = theme_colors()
+        self.set_title(PICKER_CLASS)
+        self.set_name(PICKER_CLASS)
+        # bspc rule -a matches WM_CLASS *class*, which GTK leaves EMPTY here —
+        # without this the floating rule never matched and bspwm tiled the
+        # picker fullscreen. (set_wmclass is deprecated but is the only direct
+        # X11 hook in GTK3.)
+        self.set_wmclass(PICKER_CLASS, PICKER_CLASS)
+        self.get_style_context().add_class(PICKER_CLASS)
+        self.set_decorated(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_keep_above(True)
+        self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+        self.connect("focus-out-event", lambda *_: (self._quit(), False)[1])
+        self.connect("destroy", lambda *_: self._quit())
+        self.connect("key-press-event", self._key)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        root.get_style_context().add_class("picker-root")
+        self.add(root)
+
+        # header: title + hint on the left, close button on the right
+        head = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        title = Gtk.Label(label="Wallpapers" if mode == "background"
+                          else "Themes")
+        title.get_style_context().add_class("picker-title")
+        title.set_xalign(0)
+        hint = Gtk.Label(label="click to apply · esc to close")
+        hint.get_style_context().add_class("picker-hint")
+        hint.set_xalign(0)
+        titles.pack_start(title, False, False, 0)
+        titles.pack_start(hint, False, False, 0)
+        head.pack_start(titles, True, True, 0)
+        close = Gtk.Button(label="✕")
+        close.get_style_context().add_class("close-btn")
+        close.set_relief(Gtk.ReliefStyle.NONE)
+        close.connect("clicked", lambda *_: self._quit())
+        head.pack_start(close, False, False, 0)
+        root.pack_start(head, False, False, 0)
+
+        # thumbnail grid
+        items = (self._wallpapers() if mode == "background"
+                 else self._themes())
+        sw = Gtk.ScrolledWindow()
+        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        sw.set_max_content_height(2 * TILE_H + 120)
+        flow = Gtk.FlowBox()
+        flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        flow.set_homogeneous(True)
+        flow.set_max_children_per_line(COLS)
+        flow.set_column_spacing(12)
+        flow.set_row_spacing(12)
+        self._tiles = []
+        for name, path, current in items:
+            tile = self._tile(name, path, current)
+            self._tiles.append(tile)
+            flow.add(tile)
+        sw.add(flow)
+        root.pack_start(sw, True, True, 0)
+
+        # size + center on the primary monitor. The height is computed, not
+        # natural: this GTK build reports a ScrolledWindow's natural height as
+        # ~46px regardless of content, and the window opened at 924x131.
+        width = COLS * (TILE_W + 24) + 60
+        rows = min(COLS * ((len(items) + COLS - 1) // COLS), 2) or 1
+        height = 110 + rows * (TILE_H + 44)
+        self.set_default_size(width, height)
+        self.set_resizable(False)
+        vis = self.get_screen().get_rgba_visual()
+        if vis:
+            self.set_visual(vis)
+        self.show_all()
+        mon = Gdk.Display.get_default().get_monitor(0)
+        if mon:
+            g = mon.get_geometry()
+            self.move(max(8, g.x + (g.width - width) // 2),
+                      max(8, g.y + (g.height - self.get_allocated_height()) // 2))
+        self._pool = ThreadPoolExecutor(max_workers=4)
+        self._fill_thumbs(items)
+        if os.environ.get("NW_PICKER_DEBUG"):
+            mn, mx = flow.get_preferred_width()
+            tmn, tmx = self._tiles[0].get_preferred_size() if self._tiles else (0, 0)
+            imn, imx = self._tiles[0]._img.get_preferred_size() if self._tiles else (0, 0)
+            self._dbg(f"geom: flow nat={mx} tile={tmx} img={imx} "
+                      f"win_alloc={self.get_allocated_width()}x{self.get_allocated_height()}")
+
+    # -- data ----------------------------------------------------------
+    def _wallpapers(self):
+        d = os.path.join(STATE, "theme", "backgrounds")
+        try:
+            names = sorted(n for n in os.listdir(d)
+                           if n.lower().endswith(IMG_EXTS))
+        except OSError:
+            return []
+        cur = ""
+        try:
+            cur = os.path.basename(os.path.realpath(
+                os.path.join(STATE, "background")))
+        except OSError:
+            pass
+        return [(os.path.splitext(n)[0], os.path.join(d, n), n == cur)
+                for n in names]
+
+    def _themes(self):
+        try:
+            names = sorted(os.listdir(THEMES_DIR))
+        except OSError:
+            return []
+        names = [n for n in names if os.path.isdir(os.path.join(THEMES_DIR, n))]
+        cur = ""
+        try:
+            with open(os.path.join(STATE, "theme.name"), encoding="utf-8") as f:
+                cur = f.read().strip()
+        except OSError:
+            pass
+        return [(n, os.path.join(PREVIEWS_DIR, n + ".png"), n == cur)
+                for n in names]
+
+    # -- tiles -----------------------------------------------------------
+    def _tile(self, name, path, current):
+        box = Gtk.EventBox()
+        box.get_style_context().add_class("tile")
+        if current:
+            box.get_style_context().add_class("current")
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        img = Gtk.Image()
+        img.set_size_request(TILE_W, TILE_H)  # holds the space while loading
+        col.pack_start(img, False, False, 0)
+        lbl = Gtk.Label(label=name)
+        lbl.get_style_context().add_class("tile-name")
+        lbl.set_ellipsize(3)  # Pango.EllipsizeMode.END
+        lbl.set_max_width_chars(TILE_W // 8)
+        col.pack_start(lbl, False, False, 0)
+        box.add(col)
+        box._img = img
+        box.connect("button-press-event", self._on_click, name, path)
+        return box
+
+    def _fill_thumbs(self, items):
+        """Load thumbnails off the GTK thread; each completion updates a tile.
+
+        flow.get_children() yields FlowBoxChild *wrappers*, not the EventBox
+        tiles, so the tiles are kept in self._tiles instead."""
+        for (name, path, _cur), tile in zip(items, self._tiles):
+            self._pool.submit(self._load_one, path, tile)
+
+    def _dbg(self, msg):
+        if os.environ.get("NW_PICKER_DEBUG"):
+            print(msg, file=sys.stderr, flush=True)
+
+    def _load_one(self, path, tile):
+        pb = load_thumb(path, TILE_W, TILE_H)
+        self._dbg(f"load {os.path.basename(path)} -> "
+                  f"{'None' if pb is None else f'{pb.get_width()}x{pb.get_height()}'}")
+        if pb is None:
+            return
+        def apply():
+            tile._img.set_from_pixbuf(pb)
+            tile._img.get_style_context().add_class("tile-img")
+            tile.show_all()
+            return False
+        GLib.idle_add(apply)
+
+    # -- actions -----------------------------------------------------------
+    def _on_click(self, widget, ev, name, path):
+        if ev.button != 1:
+            return False
+        if self.mode == "background":
+            spawn_detached(["nw-omarchy-bg-set", path])
+        else:
+            if name != self._current_theme():
+                env = dict(os.environ)
+                env.setdefault("OMARCHY_PATH",
+                               "/usr/share/omarchy"
+                               if os.path.isdir(THEMES_DIR) else "")
+                spawn_detached(["omarchy-theme-set", name], env=env)
+        self._quit()
+        return True
+
+    def _current_theme(self):
+        try:
+            with open(os.path.join(STATE, "theme.name"), encoding="utf-8") as f:
+                return f.read().strip()
+        except OSError:
+            return ""
+
+    def _quit(self):
+        Gtk.main_quit()
+
+    def _key(self, _w, ev):
+        if ev.keyval == Gdk.KEY_Escape:
+            self._quit()
+            return True
+        return False
+
+
+def main():
+    mode = sys.argv[1] if len(sys.argv) > 1 else "background"
+    if mode not in ("background", "theme"):
+        print(f"usage: {os.path.basename(sys.argv[0])} "
+              "background|theme", file=sys.stderr)
+        return 2
+    bspc_rule()
+    css = Gtk.CssProvider()
+    css.load_from_data(css_for(theme_colors()).encode())
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), css,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    Picker(mode)
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -245,7 +245,14 @@ prefix_icon() {
 }
 strip_icon()  { sed -E 's/^[^[:space:]]+[[:space:]]+//'; }
 
+# Visual pickers (nw-omarchy-picker) are the Omarchy-style default for
+# themes and wallpapers; the rofi text menus below stay as fallbacks.
 show_theme_menu() {
+    command -v nw-omarchy-picker >/dev/null 2>&1 && { nw-omarchy-picker theme; return; }
+    show_theme_menu_rofi
+}
+
+show_theme_menu_rofi() {
     local current options choice theme
     current=$(cat "$HOME/.local/state/omarchy/current/theme.name" 2>/dev/null || echo "")
     options=$(omarchy-theme-list 2>/dev/null | prefix_icon "󰸌")
@@ -256,6 +263,11 @@ show_theme_menu() {
 }
 
 show_background_menu() {
+    command -v nw-omarchy-picker >/dev/null 2>&1 && { nw-omarchy-picker background; return; }
+    show_background_menu_rofi
+}
+
+show_background_menu_rofi() {
     local theme_dir bgs choice bg
     # Omarchy 4 keeps live state under ~/.local/state/omarchy/current — the
     # old ~/.config/omarchy/current path is gone, which made the picker
