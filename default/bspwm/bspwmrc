@@ -178,3 +178,13 @@ xss-lock --transfer-sleep-lock -- nw-omarchy-lock &
 nm-applet --indicator   >/dev/null 2>&1 &
 blueman-applet          >/dev/null 2>&1 &
 pasystray               >/dev/null 2>&1 &
+
+# Accountable2You (snap) — a bare bspwm session runs no XDG-autostart
+# runner, and the snap's .desktop autostart only fires on full DEs, so
+# start it here. Guarded: no-op until the snap is installed
+# (yay -S snapd && sudo snap install accountable2you). Uses the absolute
+# path because /var/lib/snapd/snap/bin is only on PATH in login shells,
+# and bspwmrc is sourced from xinit, not a login shell.
+if [ -x /var/lib/snapd/snap/bin/accountable2you ]; then
+    /var/lib/snapd/snap/bin/accountable2you Restart >/dev/null 2>&1 &
+fi
