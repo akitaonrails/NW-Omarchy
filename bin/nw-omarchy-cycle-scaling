@@ -19,6 +19,11 @@ case "$CUR" in
     *)    NEXT=1.0  ;;
 esac
 
-xrandr --output "$OUTPUT" --scale "${NEXT}x${NEXT}"
+# xrandr --scale multiplies the framebuffer against the panel, so a
+# Hyprland-style factor (1.25 = everything bigger) is panel / factor:
+# 1.25 → --scale 0.8x0.8, 2.0 → 0.5x0.5. Passing the factor straight
+# through zooms OUT instead.
+FACTOR=$(awk -v n="$NEXT" 'BEGIN { printf "%g", 1 / n }')
+xrandr --output "$OUTPUT" --scale "${FACTOR}x${FACTOR}"
 echo "$NEXT" > "$STATE"
 notify-send -u low "󰍹   Scaling: ${NEXT}×"

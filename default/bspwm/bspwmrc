@@ -23,6 +23,18 @@ export OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}"
 export XCURSOR_THEME="${XCURSOR_THEME:-Adwaita}"
 export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
 
+# Re-apply the saved display scaling (state written by
+# nw-omarchy-cycle-scaling). The factor is Hyprland-style (1.25 = everything
+# bigger); xrandr --scale is panel/factor, so invert it here.
+if command -v xrandr >/dev/null 2>&1; then
+    SC_SCALE=$(cat "$HOME/.local/state/nw-omarchy/scaling" 2>/dev/null || echo 1.0)
+    if [ "$SC_SCALE" != "1.0" ]; then
+        SC_FACTOR=$(awk -v n="$SC_SCALE" 'BEGIN { printf "%g", 1 / n }')
+        SC_OUT=$(xrandr --query | awk '/ connected primary/ {print $1; exit}')
+        [ -n "$SC_OUT" ] && xrandr --output "$SC_OUT" --scale "${SC_FACTOR}x${SC_FACTOR}" >/dev/null 2>&1
+    fi
+fi
+
 #─── input prefs (parity with omarchy hypr input.conf) ──────────────
 # Faster key repeat: 250ms delay, 40 reps/sec.
 command -v xset >/dev/null 2>&1 && xset r rate 250 40
