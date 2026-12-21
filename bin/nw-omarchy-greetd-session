@@ -6,28 +6,44 @@
 # Starts an X session via xinit using the repo's xinitrc, preferring XLibre
 # if it's ever present, else stock Xorg (the sanctioned fallback on systems
 # where the xlibre repo is unavailable).
-
-set -euo pipefail
-
-export XDG_SESSION_TYPE=x11
-export XDG_SESSION_DESKTOP=nw-bspwm
-export XDG_CURRENT_DESKTOP=bspwm
-
+#
+# Everything is logged to ~/.local/state/nw-omarchy/greetd-session.log —
+# greetd discards session stdout/stderr, so without this a failing session
+# leaves no trace.
+set -uo pipefail
 NW_DIR="${NW_OMARCHY_PATH:-$HOME/.local/share/nw-omarchy}"
 XINITRC="$NW_DIR/default/xinit/xinitrc-bspwm"
-
+LOG_DIR="$HOME/.local/state/nw-omarchy"
+LOG="$LOG_DIR/greetd-session.log"
+mkdir -p "$LOG_DIR" 2>/dev/null || true
+# Mirror everything (including trace) to the log; keep stderr on the terminal too.
+exec > >(tee -a "$LOG") 2>&1
+{
+    echo "=================================================="
+    echo "nw-omarchy-greetd-session: $(date --iso-8601=seconds)"
+    echo "uid=$(id -u) user=$(id -un) tty=$(tty 2>&1) pid=$$"
+    echo "XDG_SESSION_ID=${XDG_SESSION_ID:-<unset>} XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-<unset>}"
+    echo "DISPLAY=${DISPLAY:-<unset>} HOME=$HOME PATH=$PATH"
+    command -v loginctl >/dev/null && loginctl show-session "${XDG_SESSION_ID:-}" -p Active -p VTnr -p Seat -p Type 2>&1 | sed 's/^/  /'
+} >> "$LOG"
+set -x
 if [ ! -f "$XINITRC" ]; then
-    echo "nw-omarchy-greetd-session: missing $XINITRC" >&2
+    echo "FATAL: missing $XINITRC"
     exit 1
 fi
-
 if command -v Xlibre >/dev/null 2>&1; then
     SERVER=Xlibre
 elif command -v Xorg >/dev/null 2>&1; then
     SERVER=Xorg
 else
-    echo "nw-omarchy-greetd-session: no X server found (run install.sh)" >&2
+    echo "FATAL: no X server found (run install.sh)"
     exit 1
 fi
-
-exec xinit "$XINITRC" -- "$SERVER" -background none
+export XDG_SESSION_TYPE=x11
+export XDG_SESSION_DESKTOP=nw-bspwm
+export XDG_CURRENT_DESKTOP=bspwm
+xinit "$XINITRC" -- "$SERVER" -background none
+rc=$?
+set +x
+echo "xinit exited rc=$rc at $(date --iso-8601=seconds)"
+exit $rc
