@@ -44,8 +44,20 @@ for ((i = ${#mods[@]} - 1; i >= 0; i--)); do args+=("${mods[$i]}:0"); done
 
 if ! pgrep -x ydotoold >/dev/null 2>&1; then
     notify-send -u low "Clipboard chords need ydotoold" \
-        "Start it with: sudo ydotoold" 2>/dev/null || true
+        "ydotoold is not running" 2>/dev/null || true
     exit 1
 fi
+
+# Clear X's modifier state before synthesising the chord. sxhkd fires while
+# the user is often still physically holding super, and X computes modifier
+# state server-side from its own key tracking — so a ctrl+v injected via
+# uinput gets stamped Mod4+Control and apps see super+ctrl+v (ignored).
+# That merge happens inside X, which is why the uinput path didn't fix it
+# either. XTEST keyup clears the state; the user's later physical KeyRelease
+# is a harmless no-op. Deliberately NOT re-pressing super afterwards: in the
+# common tap-tap case super is already up, and a synthetic keydown would
+# leave a phantom held-super that turns the next bare keypress into super+key.
+xdotool keyup Super_L 2>/dev/null || true
+xdotool keyup Super_R 2>/dev/null || true
 
 ydotool key "${args[@]}"

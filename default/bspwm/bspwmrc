@@ -175,11 +175,17 @@ if command -v clipmenud >/dev/null 2>&1; then
 fi
 
 # ydotoold — uinput daemon that serves the super+c/v/x universal-clipboard
-# chords (see nw-omarchy-clipboard + docs/clipboard.md). Needs root to write
-# /dev/uinput; started via sudo -n so a session with no passwordless sudo
-# simply skips it (the chords then notify-send an error instead of dying).
-if command -v ydotoold >/dev/null 2>&1 && ! pgrep -x ydotoold >/dev/null 2>&1; then
-    sudo -n ydotoold >/dev/null 2>&1 &
+# chords (see nw-omarchy-clipboard + docs/clipboard.md). Runs UNPRIVILEGED:
+# /dev/uinput is group 'input' (same requirement as libinput-gestures), so
+# no sudo is needed — and the socket lands in the user's XDG_RUNTIME_DIR,
+# which is where the ydotool client looks. A root-started daemon would put
+# its socket at /tmp/.ydotool_socket with 0600 root ownership and the
+# chords would fail to connect.
+if command -v ydotoold >/dev/null 2>&1; then
+    # kill only a stale USER daemon; never touch a root one (can't anyway)
+    for p in $(pgrep -x -u "$(id -un)" ydotoold); do kill "$p" 2>/dev/null; done
+    sleep 0.2
+    ydotoold >/dev/null 2>&1 &
 fi
 
 # Dunst theme-watcher: signals dunst to restart whenever omarchy-theme-set

@@ -55,12 +55,29 @@ echo "$CM_LAUNCHER"   # should print: rofi
 
 ## Implemented: ydotool chords (2026-12-21)
 
-The super+c / super+v / super+x universal-clipboard chords are now wired up
+The super+c / super+v / super+x universal-clipboard chords are wired up
 via `bin/nw-omarchy-clipboard`, which synthesises the ctrl chord through
-**ydotool** (a uinput virtual keyboard) instead of XTest — see
-`default/sxhkd/sxhkdrc` for the binds. Terminal windows get ctrl+shift+c/v
-(omarchy parity). `bspwmrc` autostarts `ydotoold` with `sudo -n`, so the
-session skips it silently when passwordless sudo is unavailable.
+**ydotool** (a uinput virtual keyboard) — see `default/sxhkd/sxhkdrc` for
+the binds. Terminal windows get ctrl+shift+c/v (omarchy parity).
 
-**Requires one manual step:** `yay -S ydotool` (build cache is warm) and
-keeping `ydotoold` running. Without it the chords notify-send an error.
+**Daemon:** `bspwmrc` autostarts `ydotoold` **unprivileged** as the user —
+`/dev/uinput` is group `input` and the session user is in that group, so no
+sudo is needed. A root-started daemon would put its socket at
+`/tmp/.ydotool_socket` (root:root 0600) while the client looks in
+`$XDG_RUNTIME_DIR/.ydotool_socket`, so user-start is the only layout that
+works here. Install once with `yay -S ydotool`.
+
+**Why the helper releases super first:** sxhkd fires the chord while you
+are often still holding super. X computes modifier state server-side, so a
+ctrl+v injected via uinput would be stamped Mod4+Control and apps see
+super+ctrl+v (ignored) — the same merge that defeated the XTest attempts.
+The helper therefore does `xdotool keyup Super_L/Super_R` before
+`ydotool key …`. It deliberately does not re-press super: after a quick
+tap that would leave a phantom held-super. Side effect: if you hold super
+and fire several chords in a row, the second chord needs a fresh super
+press.
+
+**Testing gotcha:** while any rofi window is open it holds the keyboard
+grab and sxhkd chords do not fire at all — test the chords outside of
+rofi (e.g. paste into a terminal).
+
