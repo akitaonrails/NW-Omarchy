@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# greetd session entry for nw-bspwm — referenced from
+# /etc/greetd/config.toml [initial_session].command after
+# `nw-omarchy-use-session bspwm` rewrites it.
+#
+# Starts an X session via xinit using the repo's xinitrc, preferring XLibre
+# if it's ever present, else stock Xorg (the sanctioned fallback on systems
+# where the xlibre repo is unavailable).
+
+set -euo pipefail
+
+export XDG_SESSION_TYPE=x11
+export XDG_SESSION_DESKTOP=nw-bspwm
+export XDG_CURRENT_DESKTOP=bspwm
+
+NW_DIR="${NW_OMARCHY_PATH:-$HOME/.local/share/nw-omarchy}"
+XINITRC="$NW_DIR/default/xinit/xinitrc-bspwm"
+
+if [ ! -f "$XINITRC" ]; then
+    echo "nw-omarchy-greetd-session: missing $XINITRC" >&2
+    exit 1
+fi
+
+if command -v Xlibre >/dev/null 2>&1; then
+    SERVER=Xlibre
+elif command -v Xorg >/dev/null 2>&1; then
+    SERVER=Xorg
+else
+    echo "nw-omarchy-greetd-session: no X server found (run install.sh)" >&2
+    exit 1
+fi
+
+exec xinit "$XINITRC" -- "$SERVER" -background none

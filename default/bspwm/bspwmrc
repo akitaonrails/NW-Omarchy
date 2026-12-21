@@ -54,7 +54,7 @@ bspc config swallow_first_click     false
 bspc config focused_border_color    "#33ccff"
 bspc config normal_border_color     "#595959"
 bspc config presel_feedback_color   "#33ccff"
-NW_THEME_BSPWM="$HOME/.config/omarchy/current/theme/bspwm-colors.conf"
+NW_THEME_BSPWM="$HOME/.local/state/omarchy/current/theme/bspwm-colors.conf"
 [ -f "$NW_THEME_BSPWM" ] && . "$NW_THEME_BSPWM"
 
 #─── window rules (parity with omarchy floating apps) ────────────────
@@ -88,7 +88,7 @@ pkill -f /usr/bin/clipmenud >/dev/null 2>&1; sleep 0.05
 export CM_LAUNCHER=rofi
 
 # wallpaper — prefer omarchy's active theme background, then fall back.
-NW_BG="$HOME/.config/omarchy/current/background"
+NW_BG="$HOME/.local/state/omarchy/current/background"
 if [ -e "$NW_BG" ]; then
     feh --no-fehbg --bg-fill "$NW_BG" &
 else
@@ -141,7 +141,7 @@ if command -v clipmenud >/dev/null 2>&1; then
 fi
 
 # Dunst theme-watcher: signals dunst to restart whenever omarchy-theme-set
-# rewrites ~/.config/omarchy/current/theme.name. Lets notifications repaint
+# rewrites ~/.local/state/omarchy/current/theme.name. Lets notifications repaint
 # on theme change without touching the user's omarchy theme-set hook.
 pkill -f nw-omarchy-dunst-watch >/dev/null 2>&1 || true
 if command -v nw-omarchy-dunst-watch >/dev/null 2>&1; then

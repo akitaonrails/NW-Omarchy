@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Install the nw-omarchy SDDM theme — a clone of the omarchy theme with a
-# session picker added — and switch SDDM to it via /etc/sddm.conf.d/.
+# Session-picker integration — two flavors, picked by what the system runs.
 #
-# Strategy:
-#   1. Copy every file from /usr/share/sddm/themes/omarchy/ into
-#      /usr/share/sddm/themes/nw-omarchy/ (so we inherit logo.svg etc).
-#   2. Override Main.qml + metadata.desktop with our patched copies.
-#   3. Drop /etc/sddm.conf.d/zz-nw-omarchy.conf with [Theme] Current=nw-omarchy
-#      (zz- so it sorts last and wins the conf.d merge over omarchy's autologin.conf).
+#   SDDM present (Omarchy 3.x): install the nw-omarchy SDDM theme — a clone
+#   of the omarchy theme with a session picker added — and switch SDDM to it
+#   via /etc/sddm.conf.d/. (Original behavior, unchanged.)
 #
-# Idempotent. Records every file/dir in the manifest so uninstall replays cleanly.
+#   greetd present (Omarchy 4.x): Omarchy replaced SDDM with greetd and a
+#   Quickshell-on-Hyprland greeter whose login command is hardcoded in its
+#   QML — there is no session picker, and editing Omarchy's packaged files
+#   is off-limits (AGENTS.md hard rules). Instead we install
+#   `nw-omarchy-use-session`, a CLI that repoints greetd's AUTLOGIN session
+#   at either Hyprland (Omarchy default) or the nw-bspwm X session; the
+#   change takes effect on next boot. Password login at the greeter always
+#   goes to Hyprland; from a TTY, startx still reaches bspwm directly.
 #
-# NOTE: this only changes the SDDM greeter theme. If autologin is enabled
-# (/etc/sddm.conf.d/autologin.conf with [Autologin] User=...) SDDM will still
-# bypass the greeter — disable autologin separately.
+# Idempotent. Records every file/dir/symlink in the manifest so uninstall
+# replays cleanly.
 
 set -euo pipefail
 
@@ -21,7 +23,66 @@ set -euo pipefail
 : "${NW_OMARCHY_STATE:?}"
 : "${DRY_RUN:?}"
 
-OMARCHY_THEME="/usr/share/sddm/themes/omarchy"
+run() {
+    if [ "$DRY_RUN" = "1" ]; then
+        printf '[dry] '; printf '%q ' "$@"; printf '\n'
+    else
+        printf '+ '; printf '%q ' "$@"; printf '\n'
+        "$@"
+    fi
+}
+
+# ── flavor detection ──────────────────────────────────────────────────
+SDDM_THEME="/usr/share/sddm/themes/omarchy"
+GREETD_CFG="/etc/greetd/config.toml"
+
+if [ -d "$SDDM_THEME" ] || command -v sddm >/dev/null 2>&1; then
+    FLAVOR=sddm
+elif [ -f "$GREETD_CFG" ] || command -v greetd >/dev/null 2>&1; then
+    FLAVOR=greetd
+else
+    echo "sddm-picker: neither SDDM nor greetd found — cannot install a session picker" >&2
+    exit 1
+fi
+
+if [ "$FLAVOR" = greetd ]; then
+    # ── greetd flavor (Omarchy 4.x) ───────────────────────────────────
+    echo "==> greetd detected (no SDDM) — installing nw-omarchy-use-session CLI"
+
+    SRC="$NW_OMARCHY_PATH/bin/nw-omarchy-use-session"
+    DST="/usr/local/bin/nw-omarchy-use-session"
+    [ -f "$SRC" ] || { echo "sddm-picker: missing $SRC" >&2; exit 1; }
+
+    if [ -L "$DST" ] && [ "$(readlink "$DST")" = "$SRC" ]; then
+        echo "  up-to-date: $DST"
+        run nw-omarchy-track record symlink "$DST"
+    else
+        BACKUP="-"
+        if [ -e "$DST" ] || [ -L "$DST" ]; then
+            ts="$(date +%Y%m%d-%H%M%S)"
+            BACKUP="$NW_OMARCHY_STATE/backups/usr_local_bin_nw-omarchy-use-session.$ts"
+            run mkdir -p "$NW_OMARCHY_STATE/backups"
+            run sudo cp -a "$DST" "$BACKUP"
+            run sudo rm -f "$DST"
+        fi
+        run sudo ln -s "$SRC" "$DST"
+        run nw-omarchy-track record symlink "$DST" "$BACKUP"
+    fi
+
+    echo
+    echo "sddm-picker (greetd): done. Omarchy 4.x has no session picker — the"
+    echo "  autologin target is switched with:"
+    echo "      sudo nw-omarchy-use-session bspwm      # boot into nw-bspwm (X11)"
+    echo "      sudo nw-omarchy-use-session hyprland   # boot into Omarchy/Hyprland"
+    echo "      nw-omarchy-use-session status          # show current setting"
+    echo "  Reboot after switching. Password login at the greeter always lands"
+    echo "  in Hyprland; from a TTY: startx -- /usr/bin/Xorg (with"
+    echo "  ~/.xinitrc pointing at default/xinit/xinitrc-bspwm) reaches bspwm."
+    exit 0
+fi
+
+    # ── SDDM flavor (Omarchy 3.x) — original behavior ─────────────────
+    OMARCHY_THEME="$SDDM_THEME"
 OUR_THEME_DIR="/usr/share/sddm/themes/nw-omarchy"
 # Must sort LAST in /etc/sddm.conf.d/ so our [Theme] Current= wins the
 # last-writer merge. Omarchy ships a non-prefixed `autologin.conf` carrying
@@ -39,15 +100,6 @@ SRC_CONF="$NW_OMARCHY_PATH/default/sddm-conf/zz-nw-omarchy.conf"
 [ -f "$SRC_QML" ]  || { echo "missing $SRC_QML"  >&2; exit 1; }
 [ -f "$SRC_META" ] || { echo "missing $SRC_META" >&2; exit 1; }
 [ -f "$SRC_CONF" ] || { echo "missing $SRC_CONF" >&2; exit 1; }
-
-run() {
-    if [ "$DRY_RUN" = "1" ]; then
-        printf '[dry] '; printf '%q ' "$@"; printf '\n'
-    else
-        printf '+ '; printf '%q ' "$@"; printf '\n'
-        "$@"
-    fi
-}
 
 # Install $1 (source) to $2 (dest) as a system file owned by root, idempotent.
 # Records `file $2` in the manifest. No backup tracking — these files live

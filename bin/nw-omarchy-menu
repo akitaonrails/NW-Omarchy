@@ -190,7 +190,7 @@ strip_icon()  { sed -E 's/^[^[:space:]]+[[:space:]]+//'; }
 
 show_theme_menu() {
     local current options choice theme
-    current=$(cat "$HOME/.config/omarchy/current/theme.name" 2>/dev/null || echo "")
+    current=$(cat "$HOME/.local/state/omarchy/current/theme.name" 2>/dev/null || echo "")
     options=$(omarchy-theme-list 2>/dev/null | prefix_icon "󰸌")
     choice=$(menu "Theme" "$options" "" "󰸌  $current")
     [ -z "$choice" ] && { back_to show_style_menu; return; }
@@ -200,7 +200,7 @@ show_theme_menu() {
 
 show_background_menu() {
     local theme_dir bgs choice bg
-    theme_dir="$HOME/.config/omarchy/current/theme/backgrounds"
+    theme_dir="$HOME/.local/state/omarchy/current/theme/backgrounds"
     [ -d "$theme_dir" ] || { notify-send -u low "No backgrounds in current theme"; return; }
     bgs=$(ls "$theme_dir"/*.{jpg,png,jpeg,webp} 2>/dev/null | xargs -I{} basename {} | prefix_icon "")
     [ -z "$bgs" ] && { notify-send -u low "No backgrounds found"; return; }

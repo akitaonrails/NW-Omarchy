@@ -22,8 +22,10 @@ rofi
 dunst
 
 # --- Lock screen / wallpaper / utilities ---
-i3lock-color         (aur)
+i3lock-color-albertoos-bin (aur)  # successor of i3lock-color (removed from AUR under that name); provides i3lock-color
 feh
+alacritty               # nw launch helpers use alacritty; Omarchy 4.x defaults to foot but still themes alacritty
+xorg-xinit              # xinit/startx for the greetd bspwm session launcher
 xdotool                 # active-window pid → terminal cwd; key-sym injection for universal copy/paste
 xclip                   # screenshot/clipboard plumbing
 wmctrl                  # window-list / focus-by-class for launch-or-focus
@@ -37,7 +39,7 @@ xorg-xdpyinfo           # screenrecord uses it to read display geometry
 redshift                # nightlight (X11 substitute for hyprsunset)
 ffmpeg                  # screen recording backend (x11grab + pulse + v4l2)
 v4l-utils               # webcam enumeration for screenrecord
-xcolor               (aur)   # color picker (X11 substitute for hyprpicker)
+xcolor  # now in extra since the repo was written; (aur) marker dropped
 xidlehook            (aur)   # idle timer daemon — fires screensaver / lock-on-idle
 xss-lock
 maim                 # screenshots

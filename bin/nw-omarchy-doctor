@@ -101,8 +101,8 @@ shopt -u nullglob
 
 #─── Theme integration ──────────────────────────────────────────────
 section "Theme integration"
-if [ -f "$HOME/.config/omarchy/current/theme.name" ]; then
-    info "current omarchy theme: $(cat "$HOME/.config/omarchy/current/theme.name")"
+if [ -f "$HOME/.local/state/omarchy/current/theme.name" ]; then
+    info "current omarchy theme: $(cat "$HOME/.local/state/omarchy/current/theme.name")"
 fi
 for tpl in bspwm-colors.conf rofi-colors.rasi polybar-colors.ini; do
     sym="$HOME/.config/omarchy/themed/${tpl}.tpl"
@@ -114,7 +114,7 @@ for tpl in bspwm-colors.conf rofi-colors.rasi polybar-colors.ini; do
     else
         bad "$sym missing — run install.sh --apply (themed step)"
     fi
-    rendered="$HOME/.config/omarchy/current/theme/$tpl"
+    rendered="$HOME/.local/state/omarchy/current/theme/$tpl"
     if [ -f "$rendered" ]; then
         ok "rendered: $rendered"
     else

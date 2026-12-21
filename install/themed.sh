@@ -6,7 +6,7 @@
 #   - On every `omarchy-theme-set <name>` (or omarchy-theme-refresh), the script
 #     omarchy-theme-set-templates reads the next theme's colors.toml and runs
 #     `sed` substitutions ({{ key }}, {{ key_strip }}, {{ key_rgb }}) over EVERY
-#     .tpl in that dir. Output lands in ~/.config/omarchy/current/theme/<name>.
+#     .tpl in that dir. Output lands in ~/.local/state/omarchy/current/theme/<name>.
 #   - Our bspwmrc / rofi / polybar configs source/include those rendered files,
 #     so they re-paint to match whatever theme omarchy is on, with no extra
 #     wiring on theme change.
@@ -80,10 +80,10 @@ done
 shopt -u nullglob
 
 # Trigger an immediate render so the rendered files exist in
-# ~/.config/omarchy/current/theme/ before bspwm tries to source/import them.
+# ~/.local/state/omarchy/current/theme/ before bspwm tries to source/import them.
 # omarchy-theme-refresh = re-run omarchy-theme-set for the current theme.
 if command -v omarchy-theme-refresh >/dev/null; then
-    if [ -f "$HOME/.config/omarchy/current/theme.name" ]; then
+    if [ -f "$HOME/.local/state/omarchy/current/theme.name" ]; then
         echo "==> rendering templates against current theme"
         run omarchy-theme-refresh
     else
@@ -102,7 +102,7 @@ fi
 # dir and signalling dunst.
 DUNST_DIR="$HOME/.config/dunst"
 DUNST_LINK="$DUNST_DIR/dunstrc"
-DUNST_TARGET="$HOME/.config/omarchy/current/theme/dunstrc"
+DUNST_TARGET="$HOME/.local/state/omarchy/current/theme/dunstrc"
 
 if [ ! -d "$DUNST_DIR" ]; then
     run mkdir -p "$DUNST_DIR"

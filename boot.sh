@@ -62,7 +62,7 @@ if ! command -v pacman >/dev/null; then
     exit 1
 fi
 
-if [ ! -d "$HOME/.local/share/omarchy" ]; then
+if [ ! -d "$HOME/.local/share/omarchy" ] && [ ! -d /usr/share/omarchy ]; then
     red "ERROR: omarchy is not installed."
     echo "       nw-omarchy is a layered add-on for omarchy — install omarchy first:"
     echo "       https://learn.omacom.io/2/the-omarchy-manual"

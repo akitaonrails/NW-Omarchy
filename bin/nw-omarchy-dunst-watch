@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Restart dunst whenever the omarchy active theme changes.
 #
-# omarchy-theme-set ends by rewriting ~/.config/omarchy/current/theme.name,
+# omarchy-theme-set ends by rewriting ~/.local/state/omarchy/current/theme.name,
 # AFTER omarchy-theme-set-templates has rendered the dunstrc.tpl into
-# ~/.config/omarchy/current/theme/dunstrc. We watch theme.name with
+# ~/.local/state/omarchy/current/theme/dunstrc. We watch theme.name with
 # inotifywait and signal dunst once the writes settle.
 #
 # Why this approach instead of a theme-set hook: the user's
@@ -14,7 +14,7 @@
 
 set -e
 
-WATCH_DIR="$HOME/.config/omarchy/current"
+WATCH_DIR="$HOME/.local/state/omarchy/current"
 [ -d "$WATCH_DIR" ] || exit 0
 
 if ! command -v inotifywait >/dev/null 2>&1; then

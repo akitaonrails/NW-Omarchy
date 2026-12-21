@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# nw-omarchy-use-session — pick what greetd autologs into on Omarchy 4.x.
+#
+#   sudo nw-omarchy-use-session bspwm      # boot into the nw-bspwm X session
+#   sudo nw-omarchy-use-session hyprland   # boot into Omarchy/Hyprland (default)
+#   nw-omarchy-use-session status          # show the current autologin target
+#
+# Omarchy's greetd greeter hardcodes Hyprland for password logins and its
+# packaged files are off-limits, so we repoint the AUTLOGIN entry in
+# /etc/greetd/config.toml instead. The file header says omarchy-system-login
+# wrote it; re-running that tool resets autologin to Hyprland.
+#
+# A backup of config.toml is kept in ~/.local/state/nw-omarchy/backups/.
+
+set -euo pipefail
+
+CFG="/etc/greetd/config.toml"
+HYPRLAND_CMD="/usr/share/omarchy/default/splash/login-session"
+
+usage() {
+    sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
+    exit 2
+}
+
+
+# ── target user / home ────────────────────────────────────────────────
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then
+    target_user="$SUDO_USER"
+else
+    target_user="${SUDO_USER:-$(id -un)}"
+fi
+target_home="$(getent passwd "$target_user" | cut -d: -f6)"
+[ -n "$target_home" ] || { echo "nw-omarchy-use-session: cannot resolve home for $target_user" >&2; exit 1; }
+
+NW_CMD="$target_home/.local/share/nw-omarchy/bin/nw-omarchy-greetd-session"
+
+# ── read current command ──────────────────────────────────────────────
+[ -f "$CFG" ] || { echo "nw-omarchy-use-session: $CFG not found" >&2; exit 1; }
+
+current_cmd="$(awk -F'"' '/^\[initial_session\]/{s=1} s&&/^command[[:space:]]*=/{print $2; exit}' "$CFG")"
+
+# ── status ────────────────────────────────────────────────────────────
+if [ "${1:-status}" = status ]; then
+    case "$current_cmd" in
+        "$NW_CMD"|*nw-omarchy-greetd-session*)
+            echo "autologin: nw-bspwm (X11) → $current_cmd" ;;
+        "")
+            echo "autologin: no [initial_session] section in $CFG" ;;
+        *)
+            echo "autologin: $current_cmd" ;;
+    esac
+    echo "config: $CFG"
+    exit 0
+fi
+
+[ $# -eq 1 ] || usage
+
+# ── choose new command ────────────────────────────────────────────────
+case "$1" in
+    bspwm)
+        new_cmd="$NW_CMD"
+        [ -x "$NW_CMD" ] || { echo "nw-omarchy-use-session: $NW_CMD missing or not executable — run install.sh --apply first" >&2; exit 1; }
+        label="nw-bspwm (X11)"
+        ;;
+    hyprland)
+        new_cmd="$HYPRLAND_CMD"
+        [ -x "$HYPRLAND_CMD" ] || { echo "nw-omarchy-use-session: $HYPRLAND_CMD not found" >&2; exit 1; }
+        label="Hyprland (Omarchy default)"
+        ;;
+    *)
+        usage
+        ;;
+esac
+
+if [ "$current_cmd" = "$new_cmd" ]; then
+    echo "already set: autologin is $label"
+    exit 0
+fi
+
+# ── re-exec under sudo if needed ──────────────────────────────────────
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo -- "$0" "$@"
+fi
+
+# ── rewrite config.toml ───────────────────────────────────────────────
+ts="$(date +%Y%m%d-%H%M%S)"
+backup_dir="$target_home/.local/state/nw-omarchy/backups"
+mkdir -p "$backup_dir"
+cp -a "$CFG" "$backup_dir/etc_greetd_config.toml.$ts"
+
+tmp="$(mktemp)"
+awk -v new="$new_cmd" -v user="$target_user" '
+    BEGIN { done = 0 }
+    /^\[initial_session\]/ {
+        insec = 1
+        printed_header = 0
+        print
+        next
+    }
+    insec && /^\[/ && !/^\[initial_session\]/ { insec = 0 }
+    insec && !printed_header && /^command[[:space:]]*=/ {
+        print "command = \"" new "\""
+        printed_header = 1
+        done = 1
+        next
+    }
+    { print }
+    END {
+        if (!done) {
+            # no command line inside [initial_session] (or no section at all):
+            # append/repair a full section.
+            print ""
+            print "[initial_session]"
+            print "command = \"" new "\""
+            print "user = \"" user "\""
+        }
+    }
+' "$CFG" > "$tmp"
+
+cat "$tmp" > "$CFG"    # preserve ownership/permissions
+rm -f "$tmp"
+
+echo "autologin set to: $label"
+echo "  command = $new_cmd"
+echo "backup: $backup_dir/etc_greetd_config.toml.$ts"
+echo "reboot (or 'sudo systemctl restart greetd') to take effect."
+echo "note: re-running omarchy-system-login resets autologin to Hyprland."

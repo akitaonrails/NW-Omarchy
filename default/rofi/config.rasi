@@ -20,7 +20,7 @@ configuration {
 // Theme palette: rendered from omarchy current theme via
 // ~/.config/omarchy/themed/rofi-colors.rasi.tpl. Defines bg / bg-alt / fg /
 // fg-alt / primary / selected / selected-fg / border / urgent / disabled.
-@import "~/.config/omarchy/current/theme/rofi-colors.rasi"
+@import "~/.local/state/omarchy/current/theme/rofi-colors.rasi"
 
 // IMPORTANT: rofi's built-in fallback theme defines `background` as
 // rgba(253,246,227,...) (cream/Solarized light). If we only override

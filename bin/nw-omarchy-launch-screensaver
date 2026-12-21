@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Launch the terminal-art screensaver (`tte` from omarchy/bin/omarchy-cmd-screensaver).
-# Parity with omarchy-launch-screensaver but no per-monitor focus dance —
-# X11 just spawns one floating alacritty over the active workspace.
+# Launch the terminal-art screensaver when the `tte` tool is available.
+#
+# Omarchy 4.x ships a Wayland-only screensaver (/usr/lib/omarchy-screensaver,
+# Rust + ttfx) and no longer packages tte or an alacritty screensaver.toml, so
+# on X11 this degrades to a silent no-op when tte is missing. The idle LOCK
+# timer (xidlehook -> loginctl lock-session -> xss-lock -> nw-omarchy-lock)
+# still fires regardless — locking is the security-relevant half.
+#
+# Honors the same toggle flag omarchy uses; `force` overrides it.
 
 if ! command -v tte >/dev/null 2>&1; then
-    notify-send -u critical "Screensaver requires the 'tte' tool"
-    exit 1
+    exit 0
 fi
 
 # Honor the same toggle flag omarchy uses
@@ -14,10 +19,10 @@ if omarchy-toggle-enabled screensaver-off && [[ ${1:-} != "force" ]]; then
 fi
 
 # Already running?
-pgrep -f 'org\.nw-omarchy\.screensaver' >/dev/null 2>&1 && exit 0
+if pgrep -f 'org\.nw-omarchy\.screensaver' >/dev/null 2>&1; then
+    exit 0
+fi
 
 CLASS="org.nw-omarchy.screensaver"
 bspc rule -a "Alacritty:$CLASS" -o state=fullscreen border=off
-exec setsid alacritty --class "$CLASS" \
-    --config-file ~/.local/share/omarchy/default/alacritty/screensaver.toml \
-    -e omarchy-cmd-screensaver
+exec setsid alacritty --class "$CLASS" -e tte

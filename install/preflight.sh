@@ -10,9 +10,17 @@ ok()   { echo "preflight ok:  $*"; }
 command -v pacman >/dev/null || fail "pacman not found — this is Arch-only"
 ok "pacman present"
 
-# Omarchy installed
-[ -d /home/"$USER"/.local/share/omarchy ] || fail "Omarchy not found at ~/.local/share/omarchy"
-ok "omarchy present at ~/.local/share/omarchy"
+# Omarchy installed.
+# Omarchy 3.x kept its tree at ~/.local/share/omarchy (a git clone).
+# Omarchy 4.x is system-packaged: /usr/share/omarchy + /usr/bin/omarchy-*.
+# Accept either layout (4.x port: the 3.x path no longer exists).
+if [ -d "$HOME/.local/share/omarchy" ]; then
+    ok "omarchy present at ~/.local/share/omarchy"
+elif [ -d /usr/share/omarchy ] && command -v omarchy >/dev/null 2>&1; then
+    ok "omarchy present (system package: /usr/share/omarchy + omarchy CLI)"
+else
+    fail "Omarchy not found (~/.local/share/omarchy, or /usr/share/omarchy + omarchy CLI)"
+fi
 
 # Not currently in the bspwm session (would clobber its own config files)
 if [ "${XDG_SESSION_DESKTOP:-}" = "nw-bspwm" ]; then
