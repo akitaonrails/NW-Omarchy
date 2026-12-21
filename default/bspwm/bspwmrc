@@ -147,6 +147,15 @@ if command -v picom >/dev/null 2>&1; then
     picom --config "$HOME/.config/picom/picom.conf" -b
 fi
 
+# polkit auth agent — without one, Suspend/Restart/Shutdown in the System
+# menu fail silently: logind asks polkit for auth_admin_keep and no dialog
+# can appear. Parity: omarchy4 ships hyprpolkitagent on Wayland. Guarded so
+# the session still starts before `sudo pacman -S polkit-gnome` is run.
+pkill -f polkit-gnome-authentication-agent >/dev/null 2>&1 || true
+if [ -x /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 ]; then
+    /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 >/dev/null 2>&1 &
+fi
+
 # touchpad gestures (3-finger swipe → workspace switch, etc).
 # Config: ~/.config/libinput-gestures.conf (symlinked to our default).
 # Requires user in 'input' group; install/gestures.sh checks and warns.

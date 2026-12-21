@@ -635,8 +635,8 @@ show_system_menu() {
     case $(menu "System" "$options") in
         *Screensaver*) nw-omarchy-launch-screensaver force ;;
         *Lock*)        nw-omarchy-lock ;;
-        *Suspend*)     systemctl suspend ;;
-        *Hibernate*)   systemctl hibernate ;;
+        *Suspend*)     nw-omarchy-power-suspend suspend ;;
+        *Hibernate*)   nw-omarchy-power-suspend hibernate ;;
         *Logout*)      nw-omarchy-system-logout ;;
         *Restart*)     nw-omarchy-system-reboot ;;
         *Shutdown*)    nw-omarchy-system-shutdown ;;
@@ -849,8 +849,8 @@ run_search() {
         'Update › Time')              present_terminal omarchy-update-time ;;
         'System › Screensaver')       nw-omarchy-launch-screensaver force ;;
         'System › Lock')              nw-omarchy-lock ;;
-        'System › Suspend')           systemctl suspend ;;
-        'System › Hibernate')         systemctl hibernate ;;
+        'System › Suspend')           nw-omarchy-power-suspend suspend ;;
+        'System › Hibernate')         nw-omarchy-power-suspend hibernate ;;
         'System › Logout')            nw-omarchy-system-logout ;;
         'System › Restart')           nw-omarchy-system-reboot ;;
         'System › Shutdown')          nw-omarchy-system-shutdown ;;

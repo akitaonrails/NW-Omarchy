@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# nw-omarchy-power-suspend <suspend|hibernate> — power state change with a
+# visible failure. systemctl goes through logind/polkit, which needs an auth
+# agent (polkit-gnome, autostarted from bspwmrc); when authentication can't
+# happen the command used to fail silently behind the menu.
+set -- "${1:-suspend}"
+case "$1" in suspend|hibernate) ;; *) echo "usage: $0 <suspend|hibernate>" >&2; exit 2 ;; esac
+
+err=$(systemctl "$1" 2>&1) || {
+    notify-send -u critical "S$(printf %s "${1:0:1}" | tr a-z A-Z)${1:1} failed" \
+        "${err:-polkit could not authenticate — is a polkit agent running? (sudo pacman -S polkit-gnome)}"
+    exit 1
+}

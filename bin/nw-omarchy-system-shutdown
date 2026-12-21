@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Shutdown, but close apps first.
-nohup bash -c "sleep 2 && systemctl poweroff --no-wall" >/dev/null 2>&1 &
+# Shutdown, but close apps first. Parity with omarchy-system's shutdown path
+# (systemctl poweroff --no-wall) — including its failure notice: when polkit
+# can't authenticate (no auth agent running), say so instead of vanishing.
+nohup bash -c 'sleep 2; err=$(systemctl poweroff --no-wall 2>&1) || notify-send -u critical "Shutdown failed" "${err:-polkit could not authenticate — is a polkit agent running? (sudo pacman -S polkit-gnome)}"' >/dev/null 2>&1 &
 for node in $(bspc query -N); do
     bspc node "$node" -c
 done
