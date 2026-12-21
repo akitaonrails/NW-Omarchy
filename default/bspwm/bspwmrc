@@ -167,11 +167,9 @@ if command -v libinput-gestures >/dev/null 2>&1; then
 fi
 
 # Idle timers — parity with omarchy hypridle:
-#   5 min  → tte terminal-art screensaver. Activity while it is up runs
-#            nw-omarchy-screensaver-wake: a fingerprint prompt appears over
-#            the screensaver — scan OK returns to the desktop, anything
-#            else (fail/timeout/none enrolled) locks to the i3lock password
-#            screen. No-ops unless the screensaver is really running.
+#   5 min  → tte terminal-art screensaver (activity just cancels it, back
+#            to the desktop; the pidfile check is the same one the launcher
+#            uses — stale pids are skipped silently)
 #  10 min  → loginctl lock-session, which xss-lock catches and fires nw-omarchy-lock
 # `--not-when-fullscreen` so video / presentations aren't interrupted.
 pkill -f xidlehook >/dev/null 2>&1 || true
@@ -179,7 +177,7 @@ if command -v xidlehook >/dev/null 2>&1; then
     xidlehook \
         --not-when-fullscreen \
         --timer 300 'nw-omarchy-launch-screensaver force' \
-                    'nw-omarchy-screensaver-wake' \
+                    'p=$(cat /tmp/nw-screensaver.pid 2>/dev/null); [ -n "$p" ] && [ -r "/proc/$p/cmdline" ] && tr "\0" " " < /proc/$p/cmdline 2>/dev/null | grep -q alacritty && kill $p' \
         --timer 600 'loginctl lock-session' \
                     '' \
         >/dev/null 2>&1 &
