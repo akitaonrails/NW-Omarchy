@@ -12,7 +12,7 @@
 
 #─── apps ─────────────────────────────────────────────────────────────
 # Each app binding here gets a leading `# Label` comment. nw-omarchy-launcher
-# (super+space) parses these into a rofi-driven cheat-sheet picker — the
+# (super+alt+space) parses these into a rofi-driven cheat-sheet picker — the
 # label is what you see in the popup; the chord is shown next to it.
 
 # Terminal
@@ -117,20 +117,20 @@ super + shift + alt + x
     nw-omarchy-launch-webapp "https://x.com/compose/post"
 
 #─── menus / launcher ─────────────────────────────────────────────────
-# Full app launcher: every .desktop entry on the system. Default chord
-# because "type to find any app" is the most-used flow.
+# Omarchy menu (parity: omarchy4 super+space → omarchy menu root). The
+# rofi drun launcher lives under the menu's Apps entry.
 super + space
-    rofi -show drun -show-icons
+    nw-omarchy-menu
 
-# Pinned-apps cheat-sheet: shows only apps with a custom binding (the
-# entries above), each labelled with its chord. Type to filter by name.
-# Useful when you want to remember "what was that chord for Spotify?"
-# without leaving the keyboard.
-super + shift + space
+# Pinned-apps cheat-sheet (parity: omarchy4 super+alt+space → apps dock):
+# shows only apps with a custom binding (the entries above), each labelled
+# with its chord. Type to filter by name.
+super + alt + space
     nw-omarchy-launcher
 
-super + alt + space
-    nw-omarchy-menu
+# Toggle the top bar (parity: omarchy4 super+shift+space).
+super + shift + space
+    nw-omarchy-toggle-bar
 
 super + Escape
     nw-omarchy-menu System
@@ -138,8 +138,17 @@ super + Escape
 super + ctrl + e
     rofi -show emoji
 
-# Calculator (rofi-calc): result auto-copies to clipboard on Enter.
+# Capture menu (parity: omarchy4 super+ctrl+c).
 super + ctrl + c
+    nw-omarchy-menu Capture
+
+# Background switcher (parity: omarchy4 super+ctrl+space).
+super + ctrl + space
+    nw-omarchy-menu Background
+
+# Calculator (parity: omarchy4 super+shift+q → omacalc; rofi-calc copies
+# the result to the clipboard on Enter).
+super + shift + q
     rofi -show calc -modi calc -no-show-match -no-sort -calc-command 'echo -n "{result}" | xclip -selection clipboard'
 
 super + k
@@ -159,8 +168,10 @@ super + ctrl + v
     clipmenu
 
 #─── window control ───────────────────────────────────────────────────
-# Close window
+# Close window (parity: omarchy4 binds both super+w and super+q)
 super + w
+    bspc node -c
+super + q
     bspc node -c
 
 # Toggle window split (omarchy v1: dwindle togglesplit)
@@ -171,7 +182,10 @@ super + j
 super + p
     bspc node -t \~pseudo_tiled
 
-# Toggle window floating/tiling
+# Toggle window floating/tiling (parity: omarchy4 super+t; super+shift+v
+# kept as the older alias)
+super + t
+    bspc node -t \~floating
 super + shift + v
     bspc node -t \~floating
 
@@ -211,6 +225,12 @@ super + {1-5}
 
 super + shift + {1-5}
     bspc node -d {1-5} --follow
+
+# Move window to another monitor (parity: omarchy4 super+shift+alt+arrow)
+super + shift + alt + Left
+    bspc node -m west
+super + shift + alt + Right
+    bspc node -m east
 
 #─── workspace cycling ────────────────────────────────────────────────
 super + Tab
@@ -270,7 +290,10 @@ super + l
 super + ctrl + l
     nw-omarchy-lock
 
-# Toggle window gaps
+# Toggle window gaps (parity: omarchy4 super+shift+BackSpace; super+BackSpace
+# kept as the older alias)
+super + shift + BackSpace
+    nw-omarchy-toggle-gaps
 super + BackSpace
     nw-omarchy-toggle-gaps
 
@@ -300,8 +323,12 @@ super + ctrl + b
 super + ctrl + w
     nw-omarchy-launch-wifi
 
-# Activity (btop)
+# Theme menu (parity: omarchy4 super+ctrl+t). btop moved to super+shift+t.
 super + ctrl + t
+    nw-omarchy-menu Theme
+
+# Activity (btop)
+super + shift + t
     nw-omarchy-launch-tui btop
 
 # Hardware menu
@@ -334,6 +361,10 @@ super + ctrl + alt + b
     sh -c 'notify-send -u low "$(omarchy-battery-status 2>/dev/null || cat /sys/class/power_supply/BAT0/capacity 2>/dev/null && echo "%")"'
 
 #─── multimedia keys ──────────────────────────────────────────────────
+# Power button → system/power menu (parity: omarchy4 XF86PowerOff)
+XF86PowerOff
+    nw-omarchy-menu System
+
 XF86AudioRaiseVolume
     pactl set-sink-volume @DEFAULT_SINK@ +5%
 XF86AudioLowerVolume
@@ -347,6 +378,12 @@ XF86MonBrightnessUp
     brightnessctl set +5%
 XF86MonBrightnessDown
     brightnessctl set 5%-
+
+# Brightness max/min (parity: omarchy4 shift+brightness keys)
+shift + XF86MonBrightnessUp
+    brightnessctl set 100%
+shift + XF86MonBrightnessDown
+    brightnessctl set 1%
 
 XF86KbdBrightnessUp
     brightnessctl --device='*kbd_backlight*' set +1

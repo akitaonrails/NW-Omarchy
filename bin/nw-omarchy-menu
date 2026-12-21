@@ -169,9 +169,9 @@ show_hardware_menu() {
     esac
 }
 
-#─── Style ─────────────────────────────────────────────────────────────
+#─── Appearance (omarchy4 root label; route kept as *style*) ──────────
 show_style_menu() {
-    case $(menu "Style" $'\U000F0E0C  Theme\n\uE659  Font\n\uF03E  Background\n\U000F0567  Compositor\n\U000F1104  Screensaver\n\uEA74  About') in
+    case $(menu "Appearance" $'\U000F0E0C  Theme\n\uE659  Font\n\uF03E  Background\n\U000F0567  Compositor\n\U000F1104  Screensaver\n\uEA74  About Text') in
         *Theme*)       show_theme_menu ;;
         *Font*)        show_font_menu ;;
         *Background*)  show_background_menu ;;
@@ -567,13 +567,15 @@ show_update_password_menu() {
 show_about() { nw-omarchy-launch-about; }
 
 show_system_menu() {
-    local options=$'\U000F1104  Screensaver\n\U000F033E  Lock'
+    # About first — parity with omarchy4's system menu (system.about).
+    local options=$'\uEA74  About\n\U000F1104  Screensaver\n\U000F033E  Lock'
     if ! omarchy-toggle-enabled suspend-off 2>/dev/null; then options="$options"$'\n\U000F04B2  Suspend'; fi
     if command -v omarchy-hibernation-available >/dev/null && omarchy-hibernation-available; then
         options="$options"$'\n\U000F0901  Hibernate'
     fi
     options="$options"$'\n\U000F0343  Logout\n\U000F0709  Restart\n\U000F0425  Shutdown'
     case $(menu "System" "$options") in
+        *About*)       show_about ;;
         *Screensaver*) nw-omarchy-launch-screensaver force ;;
         *Lock*)        nw-omarchy-lock ;;
         *Suspend*)     systemctl suspend ;;
@@ -586,8 +588,11 @@ show_system_menu() {
 }
 
 #─── Top-level ────────────────────────────────────────────────────────
+# Root menu mirrors omarchy4's menu (apps, appearance, trigger, setup,
+# install, remove, update, learn, system). About moved into System, where
+# omarchy4 keeps it; the old *style* route still resolves for muscle memory.
 show_main_menu() {
-    go_to_menu "$(menu "Go" $'\U000F003B  Apps\n\U000F09D1  Learn\n\U000F14DE  Trigger\n\uEBCF  Style\n\uE615  Setup\n\U000F0249  Install\n\U000F0B4C  Remove\n\uF021  Update\n\uEA74  About\n\uF011  System')"
+    go_to_menu "$(menu "Go" $'\U000F003B  Apps\n\uEBCF  Appearance\n\U000F14DE  Trigger\n\uE615  Setup\n\U000F0249  Install\n\U000F0B4C  Remove\n\uF021  Update\n\U000F11C  Learn\n\uF011  System')"
 }
 
 go_to_menu() {
@@ -600,6 +605,7 @@ go_to_menu() {
         *share*)        show_share_menu ;;
         *background*)   show_background_menu ;;
         *capture*)      show_capture_menu ;;
+        *appearance*)   show_style_menu ;;
         *style*)        show_style_menu ;;
         *theme*)        show_theme_menu ;;
         *screenrecord*) show_screenrecord_menu ;;

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # nw-omarchy-launcher — pinned-apps cheat-sheet launcher.
 #
-# Bound to super+space. Parses the `apps` and `webapp bindings` sections
+# Bound to super+alt+space (parity: omarchy4 super+alt+space → apps dock). Parses the `apps` and `webapp bindings` sections
 # of the active sxhkdrc files and shows each as
 #     <Label>     <chord>
 # in rofi. Type to filter by label, Enter to fire the bound command.
