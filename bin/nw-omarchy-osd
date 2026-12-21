@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""nw-omarchy-osd — the volume/brightness HUD pill, X11 parity port.
+
+Mirrors omarchy4's Quickshell OSD (shell/plugins/osd/Osd.qml + OsdModel.js):
+a rounded dark card at bottom-center (67px above the screen bottom) holding a
+nerd-font icon, a 142px progress bar (track = foreground @45%, fill = theme
+accent) and the bold percentage, auto-hidden after 1200ms. Palette comes from
+the active omarchy theme's colors.toml, same as nw-omarchy-panel.
+
+Usage: nw-omarchy-osd volume|mic|brightness|kbd
+Wired from sxhkd after each media/brightness key so the pill shows the value
+the key just produced.
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+OSD_CLASS = "nw-omarchy-osd"
+MONO = "JetBrainsMono Nerd Font Mono"
+
+BAR_W = 142      # Osd.qml barWidth
+ICON_COL = 36    # pinned icon column (widest glyph) so the bar never shifts
+VALUE_COL = 46   # "100%" bold-14 fits
+PAD = 16
+CARD_W = PAD + ICON_COL + 16 + BAR_W + 16 + VALUE_COL + PAD
+CARD_H = PAD + 34 + PAD
+BOTTOM_MARGIN = 67   # Osd.qml anchors.bottom + bottomMargin
+DURATION_MS = 1200
+
+# OsdModel.js icon codepoints (verified against the shipped file):
+IC_VOL_MUTE = "\ueee8"
+IC_VOL_LOW = "\uf026"
+IC_VOL_MED = "\uf027"
+IC_VOL_HIGH = "\uf028"
+IC_MIC_ON = "\U000f036c"
+IC_MIC_MUTE = "\U000f036d"
+IC_KBD = "\U000f030c"
+IC_BRIGHT = "\U000f0379"
+
+
+def sh(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=3).stdout.strip()
+    except Exception:
+        return ""
+
+
+def theme_colors():
+    c = {
+        "background": "#000000", "foreground": "#ffffff", "accent": "#8d8d8d",
+        "muted": "#7a7a7a",
+    }
+    path = os.path.expanduser("~/.local/state/omarchy/current/theme/colors.toml")
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    k, v = k.strip().strip('"'), v.strip().strip('"')
+                    if k in c and v.startswith("#"):
+                        c[k] = v
+    except OSError:
+        pass
+    return c
+
+
+def rgba(hex_color, alpha=1.0):
+    h = hex_color.lstrip("#")
+    r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+    return f"rgba({r},{g},{b},{alpha})"
+
+
+def sink_percent():
+    out = sh("pactl", "get-sink-volume", "@DEFAULT_SINK@")
+    m = re.search(r"(\d+)%", out)
+    return int(m.group(1)) if m else 0
+
+
+def sink_muted():
+    return "yes" in sh("pactl", "get-sink-mute", "@DEFAULT_SINK@")
+
+
+def source_muted():
+    return "yes" in sh("pactl", "get-source-mute", "@DEFAULT_SOURCE@")
+
+
+def brightness_percent(device=None):
+    cmd = ["brightnessctl", "-m"]
+    if device:
+        cmd = ["brightnessctl", "--device", device, "-m"]
+    out = sh(*cmd)
+    parts = out.split(",")
+    if len(parts) >= 3:
+        m = re.match(r"(\d+)%", parts[2])
+        if m:
+            return int(m.group(1))
+    return 0
+
+
+def kill_previous():
+    """One pill at a time: a fresh keypress replaces the showing one."""
+    me = os.getpid()
+    out = sh("pgrep", "-f", "nw-omarchy-osd")
+    for line in out.splitlines():
+        try:
+            pid = int(line)
+        except ValueError:
+            continue
+        if pid != me:
+            try:
+                os.kill(pid, 15)
+            except OSError:
+                pass
+
+
+def css_for(c):
+    fg, bg, acc = c["foreground"], c["background"], c["accent"]
+    return f"""
+window.{OSD_CLASS} {{ background: transparent; }}
+.osd-card {{
+  background: {rgba(bg, 0.97)};
+  border: 1px solid {rgba(fg, 0.22)};
+  border-radius: 14px;
+  color: {fg};
+  font-family: "{MONO}", monospace;
+}}
+.osd-icon {{ font-size: 28px; }}
+.osd-value {{ font-size: 14px; font-weight: bold; }}
+.osd-track {{
+  background: {rgba(fg, 0.45)};
+  border-radius: 3px;
+  min-height: 6px;
+}}
+.osd-fill {{
+  background: {acc};
+  border-radius: 3px;
+  min-height: 6px;
+}}
+"""
+
+
+def vol_icon(pct, muted):
+    if muted or pct <= 0:
+        return IC_VOL_MUTE
+    if pct <= 33:
+        return IC_VOL_LOW
+    if pct <= 66:
+        return IC_VOL_MED
+    return IC_VOL_HIGH
+
+
+def build(kind):
+    c = theme_colors()
+    icon, pct, message = IC_VOL_HIGH, None, ""
+    if kind == "volume":
+        muted = sink_muted()
+        pct = sink_percent()
+        icon = vol_icon(pct, muted)
+    elif kind == "mic":
+        icon = IC_MIC_MUTE if source_muted() else IC_MIC_ON
+        message = "muted" if source_muted() else "on"
+    elif kind == "kbd":
+        icon, pct = IC_KBD, brightness_percent("*kbd_backlight*")
+    else:  # brightness (default)
+        icon, pct = IC_BRIGHT, brightness_percent()
+
+    win = Gtk.Window()
+    win.set_title(OSD_CLASS)
+    win.set_name(OSD_CLASS)
+    win.get_style_context().add_class(OSD_CLASS)
+    win.set_decorated(False)
+    win.set_skip_taskbar_hint(True)
+    win.set_skip_pager_hint(True)
+    win.set_accept_focus(False)
+    win.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+    rgba = win.get_screen().get_rgba_visual()
+    if rgba is not None:
+        win.set_visual(rgba)
+    win.set_app_paintable(True)
+
+    card = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+    card.get_style_context().add_class("osd-card")
+    card.set_size_request(CARD_W, CARD_H)
+
+    icon_lbl = Gtk.Label(label=icon)
+    icon_lbl.get_style_context().add_class("osd-icon")
+    icon_lbl.set_size_request(ICON_COL, -1)
+    icon_lbl.set_justify(Gtk.Justification.CENTER)
+    card.pack_start(icon_lbl, False, False, 0)
+
+    if pct is not None:
+        # gap, then the bar in its own centered cell
+        gap = Gtk.Box()
+        gap.set_size_request(16, -1)
+        card.pack_start(gap, False, False, 0)
+
+        bar_cell = Gtk.Box()
+        bar_cell.set_size_request(BAR_W, -1)
+        track = Gtk.EventBox()
+        track.get_style_context().add_class("osd-track")
+        track.set_size_request(BAR_W, 6)
+        track.set_valign(Gtk.Align.CENTER)
+        fill = Gtk.Box()
+        fill.get_style_context().add_class("osd-fill")
+        fill.set_size_request(max(6, BAR_W * pct // 100), 6)
+        fill.set_halign(Gtk.Align.START)
+        track.add(fill)
+        bar_cell.pack_start(track, False, False, 0)
+        card.pack_start(bar_cell, False, False, 0)
+
+        gap2 = Gtk.Box()
+        gap2.set_size_request(16, -1)
+        card.pack_start(gap2, False, False, 0)
+    else:
+        gap = Gtk.Box()
+        gap.set_size_request(11, -1)  # messageGap = 2/3 of 16
+        card.pack_start(gap, False, False, 0)
+
+    text = f"{pct}%" if pct is not None else message
+    val = Gtk.Label(label=text)
+    val.get_style_context().add_class("osd-value")
+    if pct is not None:
+        val.set_size_request(VALUE_COL, -1)
+        val.set_xalign(1.0)  # readout hugs the card edge, like Osd.qml
+    else:
+        val.set_xalign(0.0)
+    card.pack_start(val, False, False, 0)
+
+    # Even side padding around the content row.
+    outer = Gtk.Box()
+    outer.pack_start(card, False, False, 0)
+    win.add(outer)
+
+    win.connect("realize", lambda w: place(win, CARD_W, CARD_H))
+    win.show_all()
+    GLib.timeout_add(DURATION_MS, Gtk.main_quit)
+    Gtk.main()
+
+
+def place(win, w, h):
+    display = Gdk.Display.get_default()
+    monitor = display.get_primary_monitor() or display.get_monitor(0)
+    geo = monitor.get_geometry()
+    win.move(geo.x + (geo.width - w) // 2,
+             geo.y + geo.height - BOTTOM_MARGIN - h)
+
+
+def main():
+    kind = sys.argv[1] if len(sys.argv) > 1 else "volume"
+    if kind not in ("volume", "mic", "brightness", "kbd"):
+        print(f"usage: {os.path.basename(sys.argv[0])} "
+              "volume|mic|brightness|kbd", file=sys.stderr)
+        sys.exit(2)
+    # Kill stale pills before building so a fast key repeat doesn't stack.
+    me = os.getpid()
+    for line in sh("pgrep", "-f", "nw-omarchy-osd").splitlines():
+        try:
+            pid = int(line)
+        except ValueError:
+            continue
+        if pid != me:
+            try:
+                os.kill(pid, 15)
+            except OSError:
+                pass
+    css = Gtk.CssProvider()
+    css.load_from_data(css_for(theme_colors()).encode())
+    Gtk.StyleContext.add_provider_for_screen(
+        Gdk.Screen.get_default(), css,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION + 10)
+    build(kind)
+
+
+if __name__ == "__main__":
+    main()

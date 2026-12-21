@@ -371,34 +371,36 @@ super + ctrl + alt + b
     sh -c 'notify-send -u low "$(omarchy-battery-status 2>/dev/null || cat /sys/class/power_supply/BAT0/capacity 2>/dev/null && echo "%")"'
 
 #─── multimedia keys ──────────────────────────────────────────────────
+# Volume/brightness keys also show the omarchy-style HUD pill
+# (nw-omarchy-osd, ported from omarchy4's Quickshell Osd.qml).
 # Power button → system/power menu (parity: omarchy4 XF86PowerOff)
 XF86PowerOff
     nw-omarchy-menu System
 
 XF86AudioRaiseVolume
-    pactl set-sink-volume @DEFAULT_SINK@ +5%
+    pactl set-sink-volume @DEFAULT_SINK@ +5%; nw-omarchy-osd volume
 XF86AudioLowerVolume
-    pactl set-sink-volume @DEFAULT_SINK@ -5%
+    pactl set-sink-volume @DEFAULT_SINK@ -5%; nw-omarchy-osd volume
 XF86AudioMute
-    pactl set-sink-mute @DEFAULT_SINK@ toggle
+    pactl set-sink-mute @DEFAULT_SINK@ toggle; nw-omarchy-osd volume
 XF86AudioMicMute
-    nw-omarchy-cmd-mic-mute
+    nw-omarchy-cmd-mic-mute; nw-omarchy-osd mic
 
 XF86MonBrightnessUp
-    brightnessctl set +5%
+    brightnessctl set +5%; nw-omarchy-osd brightness
 XF86MonBrightnessDown
-    brightnessctl set 5%-
+    brightnessctl set 5%-; nw-omarchy-osd brightness
 
 # Brightness max/min (parity: omarchy4 shift+brightness keys)
 shift + XF86MonBrightnessUp
-    brightnessctl set 100%
+    brightnessctl set 100%; nw-omarchy-osd brightness
 shift + XF86MonBrightnessDown
-    brightnessctl set 1%
+    brightnessctl set 1%; nw-omarchy-osd brightness
 
 XF86KbdBrightnessUp
-    brightnessctl --device='*kbd_backlight*' set +1
+    brightnessctl --device='*kbd_backlight*' set +1; nw-omarchy-osd kbd
 XF86KbdBrightnessDown
-    brightnessctl --device='*kbd_backlight*' set 1-
+    brightnessctl --device='*kbd_backlight*' set 1-; nw-omarchy-osd kbd
 
 XF86AudioPlay
     playerctl play-pause
