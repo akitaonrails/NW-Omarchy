@@ -194,9 +194,8 @@ show_share_menu() {
 }
 
 show_toggle_menu() {
-    local options=$'\U000F1104  Screensaver\n\U000F050E  Nightlight\n\U000F1AD6  Idle Lock\n\U000F035C  Top Bar\n\U000F10AC  Workspace Layout\n\U000F0E73  Window Gaps'
+    local options=$'\U000F050E  Nightlight\n\U000F1AD6  Idle Lock\n\U000F035C  Top Bar\n\U000F10AC  Workspace Layout\n\U000F0E73  Window Gaps'
     case $(menu "Toggle" "$options") in
-        *Screensaver*) nw-omarchy-toggle-screensaver ;;
         *Nightlight*)  nw-omarchy-toggle-nightlight ;;
         *Idle*)        nw-omarchy-toggle-idle ;;
         *Bar*)         nw-omarchy-toggle-bar ;;
@@ -223,12 +222,11 @@ show_hardware_menu() {
 
 #─── Style ─────────────────────────────────────────────────────────────
 show_style_menu() {
-    case $(menu "Style" $'\U000F0E0C  Theme\n\uE659  Font\n\uF03E  Background\n\U000F0567  Compositor\n\U000F1104  Screensaver\n\uEA74  About') in
+    case $(menu "Style" $'\U000F0E0C  Theme\n\uE659  Font\n\uF03E  Background\n\U000F0567  Compositor\n\uEA74  About') in
         *Theme*)       show_theme_menu ;;
         *Font*)        show_font_menu ;;
         *Background*)  show_background_menu ;;
         *Compositor*)  open_in_editor "$HOME/.config/picom/picom.conf" ;;
-        *Screensaver*) open_in_editor "$HOME/.config/omarchy/branding/screensaver.txt" ;;
         *About*)       open_in_editor "$HOME/.config/omarchy/branding/about.txt" ;;
         *) show_main_menu ;;
     esac
@@ -626,14 +624,13 @@ show_update_timezone() {
 show_about() { nw-omarchy-launch-about; }
 
 show_system_menu() {
-    local options=$'\U000F1104  Screensaver\n\U000F033E  Lock'
+    local options=$'\U000F033E  Lock'
     if ! omarchy-toggle-enabled suspend-off 2>/dev/null; then options="$options"$'\n\U000F04B2  Suspend'; fi
     if command -v omarchy-hibernation-available >/dev/null && omarchy-hibernation-available; then
         options="$options"$'\n\U000F0901  Hibernate'
     fi
     options="$options"$'\n\U000F0343  Logout\n\U000F0709  Restart\n\U000F0425  Shutdown'
     case $(menu "System" "$options") in
-        *Screensaver*) nw-omarchy-launch-screensaver force ;;
         *Lock*)        nw-omarchy-lock ;;
         *Suspend*)     nw-omarchy-power-suspend suspend ;;
         *Hibernate*)   nw-omarchy-power-suspend hibernate ;;
@@ -709,7 +706,6 @@ Learn › Neovim
 Learn › Bash
 Trigger › Capture
 Trigger › Share
-Trigger › Screensaver
 Trigger › Nightlight
 Trigger › Idle Lock
 Trigger › Top Bar
@@ -722,7 +718,6 @@ Style › Theme
 Style › Font
 Style › Background
 Style › Compositor
-Style › Screensaver Config
 Style › About Config
 Setup › Audio
 Setup › Wifi
@@ -768,7 +763,6 @@ Update › Firmware
 Update › Password
 Update › Timezone
 Update › Time
-System › Screensaver
 System › Lock
 System › Suspend
 System › Hibernate
@@ -788,7 +782,6 @@ run_search() {
         'Learn › Bash')               nw-omarchy-launch-webapp "https://devhints.io/bash" ;;
         'Trigger › Capture')          show_capture_menu ;;
         'Trigger › Share')            show_share_menu ;;
-        'Trigger › Screensaver')      nw-omarchy-toggle-screensaver ;;
         'Trigger › Nightlight')       nw-omarchy-toggle-nightlight ;;
         'Trigger › Idle Lock')        nw-omarchy-toggle-idle ;;
         'Trigger › Top Bar')          nw-omarchy-toggle-bar ;;
@@ -801,7 +794,6 @@ run_search() {
         'Style › Font')               show_font_menu ;;
         'Style › Background')         show_background_menu ;;
         'Style › Compositor')         open_in_editor "$HOME/.config/picom/picom.conf" ;;
-        'Style › Screensaver Config') open_in_editor "$HOME/.config/omarchy/branding/screensaver.txt" ;;
         'Style › About Config')       open_in_editor "$HOME/.config/omarchy/branding/about.txt" ;;
         'Setup › Audio')              nw-omarchy-launch-audio ;;
         'Setup › Wifi')               nw-omarchy-launch-wifi ;;
@@ -847,7 +839,6 @@ run_search() {
         'Update › Password')          show_update_password_menu ;;
         'Update › Timezone')          show_update_timezone ;;
         'Update › Time')              present_terminal omarchy-update-time ;;
-        'System › Screensaver')       nw-omarchy-launch-screensaver force ;;
         'System › Lock')              nw-omarchy-lock ;;
         'System › Suspend')           nw-omarchy-power-suspend suspend ;;
         'System › Hibernate')         nw-omarchy-power-suspend hibernate ;;

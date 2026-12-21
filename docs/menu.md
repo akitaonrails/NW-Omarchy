@@ -81,7 +81,6 @@ swayosd / wf-recorder / hyprpicker:
 | `nw-omarchy-toggle-touchpad`      | `xinput {disable,enable}` per touchpad |
 | `nw-omarchy-toggle-nightlight`    | redshift on/off |
 | `nw-omarchy-toggle-idle`          | xss-lock daemon on/off |
-| `nw-omarchy-toggle-screensaver`   | uses omarchy-toggle's flag-file (shared) |
 | `nw-omarchy-cycle-scaling`        | xrandr --scale 1.0/1.25/1.5/2.0 cycle |
 | `nw-omarchy-monitor-internal`     | xrandr --output INTERNAL --auto/--off |
 | `nw-omarchy-cmd-screenrecord`     | ffmpeg x11grab + pulse + v4l2 (flag-compat with omarchy's) |
@@ -92,7 +91,6 @@ swayosd / wf-recorder / hyprpicker:
 | `nw-omarchy-launch-wifi`          | impala in TUI |
 | `nw-omarchy-launch-bluetooth`     | bluetui in TUI |
 | `nw-omarchy-launch-about`         | fastfetch in TUI |
-| `nw-omarchy-launch-screensaver`   | tte (terminal-art) in fullscreen alacritty |
 | `nw-omarchy-restart-{bspwm,sxhkd,picom,polybar,dunst}` | restart-app cousins |
 | `nw-omarchy-refresh-{bspwm,sxhkd,picom,polybar,rofi}`  | re-deploy the user shim from our default and restart |
 | `nw-omarchy-system-{logout,reboot,shutdown}` | close all bspc nodes, then bspc quit / systemctl |

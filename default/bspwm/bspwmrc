@@ -106,8 +106,6 @@ bspc rule -a "org.nw-omarchy.wiremix"   state=floating center=on rectangle=900x6
 bspc rule -a "org.nw-omarchy.impala"    state=floating center=on rectangle=900x600+0+0
 bspc rule -a "org.nw-omarchy.bluetui"   state=floating center=on rectangle=900x600+0+0
 bspc rule -a "org.nw-omarchy.fastfetch" state=floating center=on rectangle=900x600+0+0
-# Animated screensaver (tte in alacritty) covers the whole monitor, bar included.
-bspc rule -a "org.nw-omarchy.screensaver" state=fullscreen border=off
 
 #─── autostart (idempotent — kill existing, restart) ────────────────
 pkill -x sxhkd              >/dev/null 2>&1; sleep 0.05
@@ -166,18 +164,15 @@ if command -v libinput-gestures >/dev/null 2>&1; then
     libinput-gestures >/dev/null 2>&1 &
 fi
 
-# Idle timers — parity with omarchy hypridle:
-#   5 min  → tte terminal-art screensaver (activity just cancels it, back
-#            to the desktop; the pidfile check is the same one the launcher
-#            uses — stale pids are skipped silently)
-#  10 min  → loginctl lock-session, which xss-lock catches and fires nw-omarchy-lock
+# Idle timer — parity with omarchy hypridle's lock half:
+#   10 min → loginctl lock-session, which xss-lock catches and fires nw-omarchy-lock
+# (the 5-min tte screensaver timer was removed 2026-12-21 — buggy per the
+# user; the idle lock is the security-relevant half and stays.)
 # `--not-when-fullscreen` so video / presentations aren't interrupted.
 pkill -f xidlehook >/dev/null 2>&1 || true
 if command -v xidlehook >/dev/null 2>&1; then
     xidlehook \
         --not-when-fullscreen \
-        --timer 300 'nw-omarchy-launch-screensaver force' \
-                    'p=$(cat /tmp/nw-screensaver.pid 2>/dev/null); [ -n "$p" ] && [ -r "/proc/$p/cmdline" ] && tr "\0" " " < /proc/$p/cmdline 2>/dev/null | grep -q alacritty && kill $p' \
         --timer 600 'loginctl lock-session' \
                     '' \
         >/dev/null 2>&1 &

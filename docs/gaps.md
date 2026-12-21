@@ -30,7 +30,7 @@ The 178-helper gap is mostly omarchy's hardware/install/system internals which w
 - **Floating Setup TUIs** — wiremix / impala / bluetui / fastfetch open as centered floating overlays
 - **Doctor / status** — `nw-omarchy-doctor` lints the live install in 8 categories
 - **Input prefs** — natural-scroll, keyboard repeat 250/40, parity with omarchy's hypr `input.conf`
-- **Idle handling** — xidlehook fires the tte terminal-art screensaver at 5 min, `loginctl lock-session` (→ xss-lock → nw-omarchy-lock) at 10 min
+- **Idle handling** — xidlehook fires `loginctl lock-session` (→ xss-lock → nw-omarchy-lock) at 10 min. (The 5-min tte terminal-art screensaver was removed 2026-12-21 — buggy per the user; the idle lock is the security-relevant half.)
 - **Battery notifier** — reuses omarchy's `omarchy-battery-monitor.timer`; bspwmrc starts it on session start
 - **Mic-mute LED** — `nw-omarchy-cmd-mic-mute` flips `platform::micmute` on ThinkPads (no-ops on hardware without the LED)
 - **Update-available indicator** — polybar `module/update` polls `omarchy-update-available` every 10 min; click runs `omarchy-update` in a floating terminal
