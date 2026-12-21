@@ -42,9 +42,11 @@ v4l-utils               # webcam enumeration for screenrecord
 xcolor  # now in extra since the repo was written; (aur) marker dropped
 xidlehook            (aur)   # idle timer daemon — fires screensaver / lock-on-idle
 xss-lock
-polkit-gnome            # auth agent — without it Suspend/Restart/Shutdown in the
+mate-polkit             # auth agent — without it Suspend/Restart/Shutdown in the
                         # System menu fail silently (logind polkit has no dialog
-                        # to show); parity with omarchy4's hyprpolkitagent
+                        # to show); parity with omarchy4's hyprpolkitagent.
+                        # NOT polkit-gnome: 0.105 connects to the session bus but
+                        # never registers (verified broken 2026-12-21).
 maim                 # screenshots
 slop                 # region selector for maim
 

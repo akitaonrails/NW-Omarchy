@@ -149,11 +149,12 @@ fi
 
 # polkit auth agent — without one, Suspend/Restart/Shutdown in the System
 # menu fail silently: logind asks polkit for auth_admin_keep and no dialog
-# can appear. Parity: omarchy4 ships hyprpolkitagent on Wayland. Guarded so
-# the session still starts before `sudo pacman -S polkit-gnome` is run.
-pkill -f polkit-gnome-authentication-agent >/dev/null 2>&1 || true
-if [ -x /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 ]; then
-    /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 >/dev/null 2>&1 &
+# can appear. Parity: omarchy4 ships hyprpolkitagent on Wayland. mate-polkit,
+# NOT polkit-gnome (0.105 connects to the bus but never registers — broken).
+# Guarded so the session still starts before the package is installed.
+pkill -f polkit-mate-authentication-agent >/dev/null 2>&1 || true
+if [ -x /usr/lib/mate-polkit/polkit-mate-authentication-agent-1 ]; then
+    /usr/lib/mate-polkit/polkit-mate-authentication-agent-1 >/dev/null 2>&1 &
 fi
 
 # touchpad gestures (3-finger swipe → workspace switch, etc).
