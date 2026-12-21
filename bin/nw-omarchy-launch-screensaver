@@ -4,10 +4,12 @@
 # cannot run in this session). The same effect engine ships as tte
 # (python-terminaltexteffects, omarchy repo, same effect names): run it
 # fullscreen in alacritty with a random effect, looping the way Omarchy's
-# screensaver does. xidlehook cancels it on activity (kills the pid in
-# /tmp/nw-screensaver.pid — a pidfile, not pkill -f, because xidlehook's
-# own command line contains every pattern one would match on); the 10-min
-# idle lock still fires regardless — locking is the security-relevant half.
+# screensaver does. xidlehook cancels it on activity via
+# nw-omarchy-screensaver-wake, which kills the pid in /tmp/nw-screensaver.pid
+# (a pidfile, not pkill -f, because xidlehook's own command line contains
+# every pattern one would match on) and then ends the session so greetd
+# shows its login screen — the requested behaviour is activity after the
+# screensaver means a fresh login, not a drop back into the desktop.
 #
 # Honors the same toggle flag omarchy uses; `force` overrides it.
 
@@ -16,7 +18,10 @@ PIDFILE=/tmp/nw-screensaver.pid
 running() {
     local p
     p=$(cat "$PIDFILE" 2>/dev/null) || return 1
-    [ -n "$p" ] && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q alacritty
+    # -r check first: a stale pid makes the < /proc/$p/cmdline redirect fail
+    # with a shell error that 2>/dev/null on tr can't suppress.
+    [ -n "$p" ] && [ -r "/proc/$p/cmdline" ] &&
+        tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q alacritty
 }
 
 if ! command -v tte >/dev/null 2>&1; then
@@ -38,11 +43,17 @@ fi
 CLASS="org.nw-omarchy.screensaver"
 bspc rule -a "$CLASS" -o state=fullscreen border=off
 
+# Glyph size for the animation. The alacritty config here is 9pt (desktop
+# terminal size); at that cell size tte's text is tiny on a 1080p panel.
+# 32pt gives chunky omarchy-screensaver-scale lettering; override with
+# NW_SS_FONT_SIZE for other panels.
+NW_SS_FONT_SIZE="${NW_SS_FONT_SIZE:-32}"
+
 # tte reads the text on stdin, plays one pass of the effect, then exits
 # (matrix and friends loop on their own); when a pass ends, pick a fresh
 # random effect, matching Omarchy's "still loops it" behaviour. The loop
 # watches its alacritty parent, so killing that pid ends the screensaver.
-setsid alacritty --class "$CLASS" -e bash -c '
+setsid alacritty --class "$CLASS" -o font.size="$NW_SS_FONT_SIZE" -e bash -c '
     printf "\033[?25l"
     while kill -0 "$PPID" 2>/dev/null; do
         printf "omarchy" | tte --random-effect --canvas-width 0 --canvas-height 0 --anchor-canvas c --anchor-text c --terminal-background-color 000000 --no-restore-cursor || break

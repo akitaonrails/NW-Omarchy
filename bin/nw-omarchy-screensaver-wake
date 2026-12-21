@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Screensaver activity handler — the cancel command xidlehook runs when the
+# user moves or types while the screensaver is up (see default/bspwm/bspwmrc).
+#
+# Requested behaviour: any key or mouse activity during the screensaver goes
+# back to the login screen (greetd's greeter, the same one shown at boot)
+# rather than dropping straight back into the desktop. So: kill the
+# screensaver, then terminate the desktop session — greetd starts its
+# greeter again as soon as the session command exits.
+#
+# Two safety notes:
+#  - This only acts when the screensaver is ACTUALLY running (pidfile check,
+#    same as the launcher). If the cancel ever fires with no screensaver up,
+#    it is a no-op and the session survives.
+#  - Terminating the session ends every app in it, unsaved — same as pulling
+#    the plug on the desktop. That is the point of the requested behaviour,
+#    but it is why this is a separate script and not inline in bspwmrc.
+
+PIDFILE=/tmp/nw-screensaver.pid
+
+p=$(cat "$PIDFILE" 2>/dev/null)
+if [ -z "$p" ] || [ ! -r "/proc/$p/cmdline" ] ||
+    ! tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q alacritty; then
+    # No screensaver running — nothing to wake from. Do not touch the session.
+    exit 0
+fi
+
+kill "$p" 2>/dev/null
+rm -f "$PIDFILE"
+
+# End the desktop session so greetd shows its greeter. Prefer the session
+# id from the environment; fall back to this user's seat0 session (the
+# desktop) so an ssh or stray session is never the one terminated.
+sid="${XDG_SESSION_ID:-}"
+if [ -z "$sid" ]; then
+    sid=$(loginctl list-sessions --no-legend 2>/dev/null |
+        awk -v u="$(id -un)" '$2 == u && $3 == "seat0" { print $1; exit }')
+fi
+[ -n "$sid" ] && loginctl terminate-session "$sid"
+exit 0
