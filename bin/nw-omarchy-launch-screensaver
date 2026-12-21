@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
-# Launch the terminal-art screensaver when the `tte` tool is available.
-#
-# Omarchy 4.x ships a Wayland-only screensaver (/usr/lib/omarchy-screensaver,
-# Rust + ttfx) and no longer packages tte or an alacritty screensaver.toml, so
-# on X11 this degrades to a silent no-op when tte is missing. The idle LOCK
-# timer (xidlehook -> loginctl lock-session -> xss-lock -> nw-omarchy-lock)
-# still fires regardless — locking is the security-relevant half.
+# Launch the animated screensaver — the X11 port of Omarchy 4.x's
+# omarchy-screensaver (Rust ttfx drawing on Wayland layer surfaces, which
+# cannot run in this session). The same effect engine ships as tte
+# (python-terminaltexteffects, omarchy repo, same effect names): run it
+# fullscreen in alacritty with a random effect, looping the way Omarchy's
+# screensaver does. xidlehook cancels it on activity (kills the pid in
+# /tmp/nw-screensaver.pid — a pidfile, not pkill -f, because xidlehook's
+# own command line contains every pattern one would match on); the 10-min
+# idle lock still fires regardless — locking is the security-relevant half.
 #
 # Honors the same toggle flag omarchy uses; `force` overrides it.
 
+PIDFILE=/tmp/nw-screensaver.pid
+
+running() {
+    local p
+    p=$(cat "$PIDFILE" 2>/dev/null) || return 1
+    [ -n "$p" ] && tr '\0' ' ' < "/proc/$p/cmdline" 2>/dev/null | grep -q alacritty
+}
+
 if ! command -v tte >/dev/null 2>&1; then
-    exit 0
+    notify-send -u critical "Screensaver unavailable" \
+        "tte (python-terminaltexteffects) is not installed: sudo pacman -S python-terminaltexteffects"
+    exit 1
 fi
 
 # Honor the same toggle flag omarchy uses
@@ -19,10 +31,22 @@ if omarchy-toggle-enabled screensaver-off && [[ ${1:-} != "force" ]]; then
 fi
 
 # Already running?
-if pgrep -f 'org\.nw-omarchy\.screensaver' >/dev/null 2>&1; then
+if running; then
     exit 0
 fi
 
 CLASS="org.nw-omarchy.screensaver"
-bspc rule -a "Alacritty:$CLASS" -o state=fullscreen border=off
-exec setsid alacritty --class "$CLASS" -e tte
+bspc rule -a "$CLASS" -o state=fullscreen border=off
+
+# tte reads the text on stdin, plays one pass of the effect, then exits
+# (matrix and friends loop on their own); when a pass ends, pick a fresh
+# random effect, matching Omarchy's "still loops it" behaviour. The loop
+# watches its alacritty parent, so killing that pid ends the screensaver.
+setsid alacritty --class "$CLASS" -e bash -c '
+    printf "\033[?25l"
+    while kill -0 "$PPID" 2>/dev/null; do
+        printf "omarchy" | tte --random-effect --canvas-width 0 --canvas-height 0 --anchor-canvas c --anchor-text c --terminal-background-color 000000 --no-restore-cursor || break
+        sleep 0.5
+    done
+' &
+echo $! > "$PIDFILE"

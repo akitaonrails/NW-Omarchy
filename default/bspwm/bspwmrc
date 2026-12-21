@@ -106,6 +106,8 @@ bspc rule -a "org.nw-omarchy.wiremix"   state=floating center=on rectangle=900x6
 bspc rule -a "org.nw-omarchy.impala"    state=floating center=on rectangle=900x600+0+0
 bspc rule -a "org.nw-omarchy.bluetui"   state=floating center=on rectangle=900x600+0+0
 bspc rule -a "org.nw-omarchy.fastfetch" state=floating center=on rectangle=900x600+0+0
+# Animated screensaver (tte in alacritty) covers the whole monitor, bar included.
+bspc rule -a "org.nw-omarchy.screensaver" state=fullscreen border=off
 
 #─── autostart (idempotent — kill existing, restart) ────────────────
 pkill -x sxhkd              >/dev/null 2>&1; sleep 0.05
@@ -173,7 +175,7 @@ if command -v xidlehook >/dev/null 2>&1; then
     xidlehook \
         --not-when-fullscreen \
         --timer 300 'nw-omarchy-launch-screensaver force' \
-                    'pkill -f org.nw-omarchy.screensaver' \
+                    'p=$(cat /tmp/nw-screensaver.pid 2>/dev/null); [ -n "$p" ] && tr "\0" " " < /proc/$p/cmdline 2>/dev/null | grep -q alacritty && kill $p' \
         --timer 600 'loginctl lock-session' \
                     '' \
         >/dev/null 2>&1 &

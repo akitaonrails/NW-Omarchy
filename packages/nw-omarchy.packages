@@ -42,6 +42,8 @@ v4l-utils               # webcam enumeration for screenrecord
 xcolor  # now in extra since the repo was written; (aur) marker dropped
 xidlehook            (aur)   # idle timer daemon — fires screensaver / lock-on-idle
 xss-lock
+python-terminaltexteffects   # omarchy repo — tte, the animated screensaver engine
+                             # (same effects as omarchy4's Rust ttfx screensaver)
 mate-polkit             # auth agent — without it Suspend/Restart/Shutdown in the
                         # System menu fail silently (logind polkit has no dialog
                         # to show); parity with omarchy4's hyprpolkitagent.
