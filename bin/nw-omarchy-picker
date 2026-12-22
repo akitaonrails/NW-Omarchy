@@ -5,9 +5,9 @@ Omarchy 4's theme/background switchers are Quickshell carousels of tilted
 cards navigated with the arrow keys, and Quickshell needs Wayland. This is
 the X11 equivalent for the bspwm session: a GTK3 carousel of 10°-tilted
 "rhombus" cards — the selected one centered and ringed in the theme accent,
-its neighbors stepping down in size and opacity behind it. Moving the
-selection slides the whole carousel smoothly; applying a choice snapshots
-the desktop and crossfades into the new wallpaper/theme.
+its neighbors stepping down in size and opacity behind it. The carousel
+wraps cyclically; switching is instant (an earlier slide/crossfade
+animation was removed — the user found it slow and unreliable).
 
 Usage:
     nw-omarchy-picker background   # the current theme's wallpapers
@@ -16,7 +16,7 @@ Usage:
 ←/→ move the selection, Enter (or clicking the centered card) applies it,
 Esc or clicking away closes. GTK3 has no rotation, so every card is
 pre-rendered once with cairo (rounded clip + optional accent ring, rotated
-10°) into a pixbuf texture and scaled per frame during the slide.
+10°) into a pixbuf texture and scaled as needed.
 
 Wallpaper sources: the current theme's backgrounds dir; theme previews from
 ~/.cache/omarchy/theme-selector/previews (themes without a cached preview
@@ -27,7 +27,6 @@ import math
 import os
 import subprocess
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 
 import cairo
@@ -60,9 +59,6 @@ COS, SIN = math.cos(math.radians(ANGLE)), math.sin(math.radians(ANGLE))
 CANVAS_W = int(BASE_W * COS + BASE_H * SIN) + 8
 CANVAS_H = int(BASE_W * SIN + BASE_H * COS) + 8
 
-# slide animation
-ANIM_MS = 260                     # carousel slide between selections
-FADE_MS = 500                     # crossfade into the applied result
 CULL = 2.4                        # |rel| beyond this, the card is hidden
 
 # Piecewise-linear curves over |rel|. The knots at 1 and 2 keep the resting
@@ -225,14 +221,8 @@ class Picker(Gtk.Window):
         self.set_skip_pager_hint(True)
         self.set_keep_above(True)
         self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
-        # once we start applying (the crossfade overlay owns the screen),
-        # focus-out must no longer kill us mid-transition
-        self._applying = False
-        self.connect("focus-out-event",
-                     lambda *_: (self._quit() if not self._applying
-                                 else None, False)[1])
-        self.connect("destroy", lambda *_: (self._quit() if not self._applying
-                                            else None))
+        self.connect("focus-out-event", lambda *_: (self._quit(), False)[1])
+        self.connect("destroy", lambda *_: self._quit())
         self.connect("key-press-event", self._key)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -257,8 +247,8 @@ class Picker(Gtk.Window):
         self.name_lbl.set_halign(Gtk.Align.CENTER)
         root.pack_start(self.name_lbl, False, False, 12)
 
-        # one persistent card widget per item — the slide animation just
-        # moves/scales them instead of rebuilding the carousel
+        # one persistent card widget per item — switching just repositions
+        # them instead of rebuilding the carousel
         self._bases = [None] * len(self.items)
         self._widgets = []
         self._plain = {}          # i -> art-only texture (lazy)
@@ -282,14 +272,7 @@ class Picker(Gtk.Window):
             self.set_visual(vis)
         self.show_all()
 
-        # carousel position as a float — animates toward the selection
         self._pos = float(self.sel)
-        self._anim_from = self._anim_to = self._pos
-        self._anim_t0 = 0.0
-        self._anim_id = None
-        self._fade_id = None
-        self._ov = None
-        self._snap = None
         self._frame(self._pos)
 
         self.present()   # ask the WM for input focus — the arrow keys need it
@@ -431,26 +414,6 @@ class Picker(Gtk.Window):
             self.fixed.put(ev, x, y)
             self._ztop = best
 
-    # -- slide animation ---------------------------------------------------
-    def _animate_to(self, target):
-        self._anim_from = self._pos
-        self._anim_to = target
-        self._anim_t0 = time.monotonic()
-        if self._anim_id is None:
-            self._anim_id = GLib.timeout_add(16, self._tick)
-
-    def _tick(self):
-        t = (time.monotonic() - self._anim_t0) / (ANIM_MS / 1000)
-        if t >= 1.0:
-            self._anim_id = None
-            self._frame(self._anim_to)
-            self._pos = self._anim_to
-            return False
-        e = 1 - (1 - t) ** 3             # ease-out cubic
-        self._pos = self._anim_from + (self._anim_to - self._anim_from) * e
-        self._frame(self._pos)
-        return True
-
     # -- actions -----------------------------------------------------------
     def _card_click(self, widget, ev, idx):
         if ev.button != 1:
@@ -466,124 +429,28 @@ class Picker(Gtk.Window):
         if not n:
             return
         idx %= n                       # wrap past either end
-        # animate to the NEAREST cyclic step from wherever the carousel is
-        # headed, so rapid presses chain instead of jumping
-        cur = int(round(self._anim_to)) % n
-        step = (idx - cur + n // 2) % n - n // 2
-        if step == 0 and idx == self.sel:
+        if idx == self.sel:
             return
         self.sel = idx
         self.name_lbl.set_text(self.items[idx][0])
-        self._animate_to(int(round(self._anim_to)) + step)
+        self._pos = float(idx)
+        self._frame(self._pos)         # instant — no slide animation
 
     def _apply(self):
         if not self.items:
             self._quit()
             return
         name, path = self.items[self.sel][0], self.items[self.sel][1]
-        if self._anim_id is not None:      # land the slide first
-            GLib.source_remove(self._anim_id)
-            self._anim_id = None
-            self._pos = float(self.sel)
-            self._frame(self._pos)
-        self._applying = True
-        # snapshot the desktop NOW so the crossfade can dissolve from it
-        snap = f"/tmp/nw-picker-fade-{os.getpid()}.png"
-        try:
-            subprocess.run(["import", "-window", "root", snap],
-                           capture_output=True, timeout=8)
-            if not os.path.exists(snap):
-                snap = None
-        except Exception:
-            snap = None
-        self._snap = snap
-        self.hide()   # this PyGObject build lacks withdraw(); hide() is it
         if self.mode == "background":
             spawn_detached(["nw-omarchy-bg-set", path])
-            target = os.path.basename(path)
-
-            def changed():
-                try:
-                    cur = os.path.basename(os.path.realpath(
-                        os.path.join(STATE, "background")))
-                except OSError:
-                    return False
-                return cur == target
-            self._watch(changed, 3.0)
         else:
-            if name == self._current_theme():
-                self._fade()               # nothing will change — just reveal
-                return
-            env = dict(os.environ)
-            env.setdefault("OMARCHY_PATH",
-                           "/usr/share/omarchy"
-                           if os.path.isdir(THEMES_DIR) else "")
-            spawn_detached(["omarchy-theme-set", name], env=env)
-            self._watch(lambda: self._current_theme() == name, 20.0)
-
-    def _watch(self, changed, timeout_s):
-        """Poll for the change to land, then crossfade. Fade anyway on
-        timeout so we never hang over a stale snapshot."""
-        t0 = time.monotonic()
-
-        def poll():
-            if changed():
-                self._fade()
-                return False
-            if time.monotonic() - t0 > timeout_s:
-                self._fade()
-                return False
-            return True
-        GLib.timeout_add(120, poll)
-
-    def _fade(self):
-        """Full-screen overlay with the pre-change snapshot, dissolving to
-        reveal the new wallpaper/theme underneath."""
-        if self._snap is None:
-            self._quit()
-            return
-        disp = Gdk.Display.get_default()
-        mon = disp.get_monitor(0) or disp.get_monitor_at_pointer(None)
-        g = mon.get_geometry()
-        ov = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
-        ov.set_wmclass(PICKER_CLASS, PICKER_CLASS)   # reuse the floating rule
-        ov.set_decorated(False)
-        ov.set_skip_taskbar_hint(True)
-        ov.set_skip_pager_hint(True)
-        ov.set_keep_above(True)
-        try:
-            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(
-                self._snap, g.width, g.height, True)
-        except Exception:
-            self._quit()
-            return
-        ov.add(Gtk.Image.new_from_pixbuf(pb))
-        ov.set_default_size(g.width, g.height)
-        ov.move(g.x, g.y)
-        ov.set_opacity(1.0)
-        self._ov = ov
-        ov.show_all()
-        ov.present()
-        self._fade_t0 = time.monotonic()
-        self._fade_id = GLib.timeout_add(16, self._fade_tick)
-
-    def _fade_tick(self):
-        t = (time.monotonic() - self._fade_t0) / (FADE_MS / 1000)
-        if t >= 1.0:
-            self._fade_id = None
-            if self._ov is not None:
-                self._ov.destroy()
-                self._ov = None
-            if self._snap and os.path.exists(self._snap):
-                try:
-                    os.remove(self._snap)
-                except OSError:
-                    pass
-            Gtk.main_quit()
-            return False
-        if self._ov is not None:
-            self._ov.set_opacity(max(0.0, 1.0 - t * t))   # ease-in
-        return True
+            if name != self._current_theme():
+                env = dict(os.environ)
+                env.setdefault("OMARCHY_PATH",
+                               "/usr/share/omarchy"
+                               if os.path.isdir(THEMES_DIR) else "")
+                spawn_detached(["omarchy-theme-set", name], env=env)
+        self._quit()
 
     def _current_theme(self):
         try:
