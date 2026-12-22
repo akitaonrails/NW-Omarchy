@@ -1,30 +1,34 @@
 #!/usr/bin/env python3
-"""nw-omarchy-picker — Omarchy-style visual pickers for themes and wallpapers.
+"""nw-omarchy-picker — Omarchy-style rhombus pickers for themes/wallpapers.
 
-Omarchy 4's theme/background switchers are Quickshell image grids, and
-Quickshell needs Wayland — this is the X11 equivalent for the bspwm session:
-a GTK3 thumbnail grid in the same visual language as nw-omarchy-panel (same
-palette from the active theme's colors.toml, same rounded dark card).
+Omarchy 4's theme/background switchers are Quickshell carousels of tilted
+cards navigated with the arrow keys, and Quickshell needs Wayland. This is
+the X11 equivalent for the bspwm session: a GTK3 carousel of 20°-rotated
+"rhombus" cards — the selected one centered and ringed in the theme accent,
+its neighbors stepping down in size and opacity behind it.
 
 Usage:
-    nw-omarchy-picker background   # grid of the current theme's wallpapers
-    nw-omarchy-picker theme        # grid of all themes (preview images)
+    nw-omarchy-picker background   # the current theme's wallpapers
+    nw-omarchy-picker theme        # all themes (Omarchy's cached previews)
 
-Clicking a tile applies it (nw-omarchy-bg-set / omarchy-theme-set) and closes
-the window. Escape or clicking away also closes. The current wallpaper/theme
-is ringed in the accent color.
+←/→ move the selection, Enter (or clicking the centered card) applies it,
+Esc or clicking away closes. GTK3 has no rotation, so every card is
+pre-rendered with cairo (rounded clip + optional accent ring, rotated
+20°) into a pixbuf texture.
 
-Wallpaper thumbnails come from the theme's backgrounds dir; theme previews
-from ~/.cache/omarchy/theme-selector/previews (Omarchy caches them there;
-themes without a cached preview get a plain name tile).
+Wallpaper sources: the current theme's backgrounds dir; theme previews from
+~/.cache/omarchy/theme-selector/previews (themes without a cached preview
+get a plain card with just its name).
 """
 
+import math
 import os
 import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "3.0")
@@ -43,9 +47,17 @@ STATE = os.path.expanduser("~/.local/state/omarchy/current")
 THEMES_DIR = "/usr/share/omarchy/themes"
 PREVIEWS_DIR = os.path.expanduser("~/.cache/omarchy/theme-selector/previews")
 IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp")
-CARD_W, CARD_H = 300, 400          # tall 3:4 cards, cover-cropped from the
-                                   # image — Omarchy's quickshell look
-MARGIN = 40                        # desktop shows around the overlay
+
+# card geometry — the rhombus
+ANGLE = 20                        # degrees, the user-visible "rhombus" tilt
+BASE_W, BASE_H = 280, 373         # unrotated card (3:4), cover-cropped art
+CENTER_SCALE = 1.15               # selected card
+SIDE_SCALES = {1: 0.85, 2: 0.62}  # |offset| -> scale
+SIDE_OPACITY = {1: 0.60, 2: 0.35}
+SIDE_OFFSET = {1: 330, 2: 620}    # |offset| -> px from center
+COS, SIN = math.cos(math.radians(ANGLE)), math.sin(math.radians(ANGLE))
+CANVAS_W = int(BASE_W * COS + BASE_H * SIN) + 8
+CANVAS_H = int(BASE_W * SIN + BASE_H * COS) + 8
 
 # ─────────────────────────── theme ────────────────────────────────────────
 
@@ -72,45 +84,19 @@ def theme_colors():
 def rgba(hex_color, alpha=1.0):
     h = hex_color.lstrip("#")
     r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
-    return f"rgba({r},{g},{b},{alpha})"
-
-
-def darker(hex_color, factor=1.5):
-    h = hex_color.lstrip("#")
-    return "#" + "".join(
-        f"{int(max(0, min(255, int(h[i:i+2], 16) / factor))):02x}"
-        for i in (0, 2, 4))
+    return (r / 255, g / 255, b / 255, alpha)
 
 
 def css_for(c):
-    fg, bg, acc = c["foreground"], c["background"], c["accent"]
-    dim = darker(fg, 1.4)
+    fg = c["foreground"]
+    r, g, b = (int(fg.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
     return f"""
 window.{PICKER_CLASS} {{ background: transparent; }}
-.picker-root {{
-  background: {rgba(bg, 0.97)};
-  border: 1px solid {rgba(fg, 0.22)};
-  border-radius: 14px;
-  padding: 18px;
-  color: {fg};
+.picker-root {{ background: transparent; }}
+.picker-name {{
   font-family: "{MONO}", monospace;
-}}
-/* Clean Omarchy-style card: no box around the tile, just the rounded
-   picture with a name under it. A transparent 3px border is always
-   reserved so the accent ring on the current tile doesn't shift layout. */
-.tile {{ background: transparent; }}
-.tile image {{
-  border: 3px solid transparent;
-  border-radius: 12px;
-}}
-.tile:hover image {{ border-color: {rgba(fg, 0.35)}; }}
-.tile.current image {{ border-color: {acc}; }}
-.tile-name {{ font-size: 11px; color: {dim}; padding-top: 6px; }}
-.tile.current .tile-name {{ color: {fg}; font-weight: bold; }}
-scrolledwindow {{ background: transparent; border: none; }}
-scrollbar {{ background: transparent; }}
-scrollbar slider {{
-  background: {rgba(fg, 0.25)}; border-radius: 4px; min-width: 4px;
+  font-size: 15px; font-weight: bold;
+  color: rgb({r},{g},{b});
 }}
 """
 
@@ -133,9 +119,8 @@ def bspc_rule():
         pass
 
 
-def load_thumb(path, w, h):
-    """Cover-cropped thumbnail: scale to FILL w×h, center-crop the excess —
-    Omarchy's cards are tall portraits cut from landscape wallpapers.
+def load_cover(path, w, h):
+    """Cover-cropped source art: scale to FILL w×h, center-crop the excess.
     None when the file is missing or unloadable."""
     if GdkPixbuf is None:
         return None
@@ -154,6 +139,48 @@ def load_thumb(path, w, h):
         return None
 
 
+def render_card(base_pb, ring, scale, accent):
+    """One rhombus card as a pixbuf: rounded 3:4 art rotated ANGLE degrees,
+    optionally ringed in the accent color. base_pb is the cover-cropped art
+    at BASE_W×BASE_H (no ring baked in)."""
+    cw, ch = int(CANVAS_W * scale), int(CANVAS_H * scale)
+    surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, cw, ch)
+    cr = cairo.Context(surf)
+    cr.translate(cw / 2, ch / 2)
+    cr.rotate(math.radians(-ANGLE))       # counterclockwise rhombus tilt
+    cr.scale(scale, scale)
+    x, y = -BASE_W / 2, -BASE_H / 2
+    radius = 14
+    # rounded-rect clip, then the art
+    cr.new_sub_path()
+    cr.arc(x + BASE_W - radius, y + radius, radius, -math.pi / 2, 0)
+    cr.arc(x + BASE_W - radius, y + BASE_H - radius, radius, 0, math.pi / 2)
+    cr.arc(x + radius, y + BASE_H - radius, radius, math.pi / 2, math.pi)
+    cr.arc(x + radius, y + radius, radius, math.pi, 3 * math.pi / 2)
+    cr.close_path()
+    cr.save()
+    cr.clip()
+    cr.set_source_rgb(0.08, 0.08, 0.08)   # shows while art is absent
+    cr.paint()
+    if base_pb is not None:
+        Gdk.cairo_set_source_pixbuf(cr, base_pb, x, y)
+        cr.paint()
+    cr.restore()
+    if ring and base_pb is not None:
+        # accent ring hugging the rotated card
+        cr.new_sub_path()
+        cr.arc(x + BASE_W - radius, y + radius, radius, -math.pi / 2, 0)
+        cr.arc(x + BASE_W - radius, y + BASE_H - radius, radius, 0, math.pi / 2)
+        cr.arc(x + radius, y + BASE_H - radius, radius, math.pi / 2, math.pi)
+        cr.arc(x + radius, y + radius, radius, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+        cr.set_source_rgba(*rgba(accent, 1.0))
+        cr.set_line_width(5)
+        cr.stroke()
+    surf.flush()
+    return Gdk.pixbuf_get_from_surface(surf, 0, 0, cw, ch)
+
+
 # ─────────────────────────── picker window ────────────────────────────────
 
 
@@ -162,12 +189,12 @@ class Picker(Gtk.Window):
         super().__init__(type=Gtk.WindowType.TOPLEVEL)
         self.mode = mode                    # "background" | "theme"
         self.c = theme_colors()
+        self.sel = 0
         self.set_title(PICKER_CLASS)
         self.set_name(PICKER_CLASS)
         # bspc rule -a matches WM_CLASS *class*, which GTK leaves EMPTY here —
         # without this the floating rule never matched and bspwm tiled the
-        # picker fullscreen. (set_wmclass is deprecated but is the only direct
-        # X11 hook in GTK3.)
+        # picker fullscreen.
         self.set_wmclass(PICKER_CLASS, PICKER_CLASS)
         self.get_style_context().add_class(PICKER_CLASS)
         self.set_decorated(False)
@@ -179,61 +206,49 @@ class Picker(Gtk.Window):
         self.connect("destroy", lambda *_: self._quit())
         self.connect("key-press-event", self._key)
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         root.get_style_context().add_class("picker-root")
         self.add(root)
 
-        # thumbnail grid — borderless, like Omarchy's image switcher
-        items = (self._wallpapers() if mode == "background"
-                 else self._themes())
+        self.items = (self._wallpapers() if mode == "background"
+                      else self._themes())
+        # start on the active wallpaper/theme
+        for i, (_n, _p, cur) in enumerate(self.items):
+            if cur:
+                self.sel = i
+                break
 
-        # near-fullscreen overlay: the desktop shows around the edges
-        mon = Gdk.Display.get_default().get_monitor(0)
-        g = mon.get_geometry() if mon else None
-        sw_w = (g.width if g else 1920) - 2 * MARGIN - 52
-        cols = max(2, min(sw_w // (CARD_W + 16), max(1, len(items))))
+        self.fixed = Gtk.Fixed()
+        self.fixed.set_size_request(1500, CANVAS_H * CENTER_SCALE + 40)
+        root.pack_start(self.fixed, True, True, 0)
 
-        sw = Gtk.ScrolledWindow()
-        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        rows = min((len(items) + cols - 1) // cols, 2) or 1
-        sw.set_max_content_height(rows * (CARD_H + 56))
-        flow = Gtk.FlowBox()
-        flow.set_selection_mode(Gtk.SelectionMode.NONE)
-        flow.set_homogeneous(True)
-        flow.set_max_children_per_line(cols)
-        flow.set_column_spacing(16)
-        flow.set_row_spacing(16)
-        flow.set_valign(Gtk.Align.CENTER)
-        self._tiles = []
-        for name, path, current in items:
-            tile = self._tile(name, path, current)
-            self._tiles.append(tile)
-            flow.add(tile)
-        sw.add(flow)
-        root.pack_start(sw, True, True, 0)
+        self.name_lbl = Gtk.Label(label=self.items[self.sel][0]
+                                  if self.items else "")
+        self.name_lbl.get_style_context().add_class("picker-name")
+        self.name_lbl.set_halign(Gtk.Align.CENTER)
+        root.pack_start(self.name_lbl, False, False, 12)
 
-        # size + center on the primary monitor. The height is computed, not
-        # natural: this GTK build reports a ScrolledWindow's natural height as
-        # ~46px regardless of content. +6 = reserved 3px border per image.
-        width = cols * (CARD_W + 6) + (cols - 1) * 16 + 52
-        height = rows * (CARD_H + 6 + 34 + 16) + 36
-        self.set_default_size(width, height)
+        self.set_default_size(self.fixed.get_size_request()[0],
+                              CANVAS_H * CENTER_SCALE + 100)
         self.set_resizable(False)
         vis = self.get_screen().get_rgba_visual()
         if vis:
             self.set_visual(vis)
         self.show_all()
-        if g:
-            self.move(max(8, g.x + (g.width - width) // 2),
-                      max(8, g.y + (g.height - height) // 2))
+        self.present()   # ask the WM for input focus — the arrow keys need it
+        mon = Gdk.Display.get_default().get_monitor(0)
+        if mon:
+            g = mon.get_geometry()
+            self.move(max(8, g.x + (g.width - 1500) // 2),
+                      max(8, g.y + (g.height - self.get_allocated_height()) // 2))
+        self.grab_focus()
+
+        # load cover-cropped art in the background; relayout as each lands
+        self._bases = [None] * len(self.items)
         self._pool = ThreadPoolExecutor(max_workers=4)
-        self._fill_thumbs(items)
-        if os.environ.get("NW_PICKER_DEBUG"):
-            mn, mx = flow.get_preferred_width()
-            tmn, tmx = self._tiles[0].get_preferred_size() if self._tiles else (0, 0)
-            imn, imx = self._tiles[0]._img.get_preferred_size() if self._tiles else (0, 0)
-            self._dbg(f"geom: flow nat={mx} tile={tmx} img={imx} "
-                      f"win_alloc={self.get_allocated_width()}x{self.get_allocated_height()}")
+        for i, (_n, path, _c) in enumerate(self.items):
+            self._pool.submit(self._load_one, i, path)
+        self._layout()
 
     # -- data ----------------------------------------------------------
     def _wallpapers(self):
@@ -267,57 +282,87 @@ class Picker(Gtk.Window):
         return [(n, os.path.join(PREVIEWS_DIR, n + ".png"), n == cur)
                 for n in names]
 
-    # -- tiles -----------------------------------------------------------
-    def _tile(self, name, path, current):
-        box = Gtk.EventBox()
-        box.get_style_context().add_class("tile")
-        if current:
-            box.get_style_context().add_class("current")
-        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        img = Gtk.Image()
-        img.set_size_request(CARD_W, CARD_H)  # holds the space while loading
-        col.pack_start(img, False, False, 0)
-        lbl = Gtk.Label(label=name)
-        lbl.get_style_context().add_class("tile-name")
-        lbl.set_ellipsize(3)  # Pango.EllipsizeMode.END
-        lbl.set_max_width_chars(CARD_W // 10)
-        lbl.set_xalign(0.5)   # name centered under the card, like omarchy
-        lbl.set_halign(Gtk.Align.CENTER)
-        col.pack_start(lbl, False, False, 0)
-        box.add(col)
-        box._img = img
-        box.connect("button-press-event", self._on_click, name, path)
-        return box
-
-    def _fill_thumbs(self, items):
-        """Load thumbnails off the GTK thread; each completion updates a tile.
-
-        flow.get_children() yields FlowBoxChild *wrappers*, not the EventBox
-        tiles, so the tiles are kept in self._tiles instead."""
-        for (name, path, _cur), tile in zip(items, self._tiles):
-            self._pool.submit(self._load_one, path, tile)
+    # -- rendering -------------------------------------------------------
+    def _load_one(self, i, path):
+        pb = load_cover(path, BASE_W, BASE_H)
+        def apply():
+            self._bases[i] = pb
+            self._layout()
+            return False
+        GLib.idle_add(apply)
 
     def _dbg(self, msg):
         if os.environ.get("NW_PICKER_DEBUG"):
             print(msg, file=sys.stderr, flush=True)
 
-    def _load_one(self, path, tile):
-        pb = load_thumb(path, CARD_W, CARD_H)
-        self._dbg(f"load {os.path.basename(path)} -> "
-                  f"{'None' if pb is None else f'{pb.get_width()}x{pb.get_height()}'}")
-        if pb is None:
+    def _layout(self):
+        """(Re)build the carousel around the selected card. Side cards first,
+        the ringed center card last so it paints on top."""
+        try:
+            self._layout_inner()
+        except Exception as e:
+            self._dbg(f"_layout failed: {e!r}")
+            raise
+
+    def _layout_inner(self):
+        for child in self.fixed.get_children():
+            self.fixed.remove(child)
+        n = len(self.items)
+        self._dbg(f"layout: n={n} sel={self.sel} "
+                  f"bases={sum(b is not None for b in self._bases)}")
+        if not n:
             return
-        def apply():
-            tile._img.set_from_pixbuf(pb)
-            tile._img.get_style_context().add_class("tile-img")
-            tile.show_all()
-            return False
-        GLib.idle_add(apply)
+        cx = self.fixed.get_size_request()[0] / 2
+        cy = self.fixed.get_size_request()[1] / 2
+        for rel in (2, -2, 1, -1):
+            idx = self.sel + rel
+            if 0 <= idx < n:
+                self._place_card(idx, rel, cx, cy)
+        # center last (topmost)
+        self._place_card(self.sel, 0, cx, cy)
+        self.name_lbl.set_text(self.items[self.sel][0])
+        # cards are added AFTER the window's initial show_all, so they need
+        # showing explicitly or the carousel is invisible
+        self.fixed.show_all()
+
+    def _place_card(self, idx, rel, cx, cy):
+        scale = CENTER_SCALE if rel == 0 else SIDE_SCALES[abs(rel)]
+        pb = render_card(self._bases[idx], rel == 0, scale,
+                         self.c["accent"])
+        self._dbg(f"card {idx} rel={rel} -> {pb.get_width()}x{pb.get_height()}")
+        ev = Gtk.EventBox()
+        img = Gtk.Image.new_from_pixbuf(pb)
+        ev.add(img)
+        if rel:
+            ev.set_opacity(SIDE_OPACITY[abs(rel)])
+        ev.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        ev.connect("button-press-event", self._card_click, idx)
+        off = 0 if rel == 0 else SIDE_OFFSET[abs(rel)] * (1 if rel > 0 else -1)
+        self.fixed.put(ev, int(cx + off - pb.get_width() / 2),
+                       int(cy - pb.get_height() / 2))
 
     # -- actions -----------------------------------------------------------
-    def _on_click(self, widget, ev, name, path):
+    def _card_click(self, widget, ev, idx):
         if ev.button != 1:
             return False
+        if idx == self.sel:
+            self._apply()
+        else:
+            self._select(idx)
+        return True
+
+    def _select(self, idx):
+        idx = max(0, min(idx, len(self.items) - 1))
+        if idx == self.sel:
+            return
+        self.sel = idx
+        self._layout()
+
+    def _apply(self):
+        if not self.items:
+            self._quit()
+            return
+        name, path = self.items[self.sel][0], self.items[self.sel][1]
         if self.mode == "background":
             spawn_detached(["nw-omarchy-bg-set", path])
         else:
@@ -328,7 +373,6 @@ class Picker(Gtk.Window):
                                if os.path.isdir(THEMES_DIR) else "")
                 spawn_detached(["omarchy-theme-set", name], env=env)
         self._quit()
-        return True
 
     def _current_theme(self):
         try:
@@ -341,10 +385,18 @@ class Picker(Gtk.Window):
         Gtk.main_quit()
 
     def _key(self, _w, ev):
-        if ev.keyval == Gdk.KEY_Escape:
+        k = ev.keyval
+        if k == Gdk.KEY_Escape:
             self._quit()
-            return True
-        return False
+        elif k in (Gdk.KEY_Left, Gdk.KEY_H):
+            self._select(self.sel - 1)
+        elif k in (Gdk.KEY_Right, Gdk.KEY_L):
+            self._select(self.sel + 1)
+        elif k in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            self._apply()
+        else:
+            return False
+        return True
 
 
 def main():
