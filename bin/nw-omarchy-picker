@@ -50,11 +50,13 @@ IMG_EXTS = (".jpg", ".jpeg", ".png", ".webp")
 
 # card geometry — the rhombus
 ANGLE = 20                        # degrees, the user-visible "rhombus" tilt
-BASE_W, BASE_H = 280, 373         # unrotated card (3:4), cover-cropped art
+BASE_W, BASE_H = 400, 280         # unrotated card — WIDE (10:7), the user
+                                  # preferred wide cards over Omarchy's tall
 CENTER_SCALE = 1.15               # selected card
 SIDE_SCALES = {1: 0.85, 2: 0.62}  # |offset| -> scale
 SIDE_OPACITY = {1: 0.60, 2: 0.35}
-SIDE_OFFSET = {1: 330, 2: 620}    # |offset| -> px from center
+SIDE_OFFSET = {1: 380, 2: 720}    # |offset| -> px from center (wide cards
+                                  # need more room than the tall layout)
 COS, SIN = math.cos(math.radians(ANGLE)), math.sin(math.radians(ANGLE))
 CANVAS_W = int(BASE_W * COS + BASE_H * SIN) + 8
 CANVAS_H = int(BASE_W * SIN + BASE_H * COS) + 8
