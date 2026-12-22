@@ -3,9 +3,11 @@
 
 Omarchy 4's theme/background switchers are Quickshell carousels of tilted
 cards navigated with the arrow keys, and Quickshell needs Wayland. This is
-the X11 equivalent for the bspwm session: a GTK3 carousel of 20°-rotated
+the X11 equivalent for the bspwm session: a GTK3 carousel of 10°-tilted
 "rhombus" cards — the selected one centered and ringed in the theme accent,
-its neighbors stepping down in size and opacity behind it.
+its neighbors stepping down in size and opacity behind it. Moving the
+selection slides the whole carousel smoothly; applying a choice snapshots
+the desktop and crossfades into the new wallpaper/theme.
 
 Usage:
     nw-omarchy-picker background   # the current theme's wallpapers
@@ -13,8 +15,8 @@ Usage:
 
 ←/→ move the selection, Enter (or clicking the centered card) applies it,
 Esc or clicking away closes. GTK3 has no rotation, so every card is
-pre-rendered with cairo (rounded clip + optional accent ring, rotated
-20°) into a pixbuf texture.
+pre-rendered once with cairo (rounded clip + optional accent ring, rotated
+10°) into a pixbuf texture and scaled per frame during the slide.
 
 Wallpaper sources: the current theme's backgrounds dir; theme previews from
 ~/.cache/omarchy/theme-selector/previews (themes without a cached preview
@@ -25,7 +27,7 @@ import math
 import os
 import subprocess
 import sys
-import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import cairo
@@ -54,13 +56,22 @@ ANGLE = 10                        # degrees, the card tilt (user picked 10
 BASE_W, BASE_H = 400, 280         # unrotated card — WIDE (10:7), the user
                                   # preferred wide cards over Omarchy's tall
 CENTER_SCALE = 1.15               # selected card
-SIDE_SCALES = {1: 0.85, 2: 0.62}  # |offset| -> scale
-SIDE_OPACITY = {1: 0.60, 2: 0.35}
-SIDE_OFFSET = {1: 380, 2: 720}    # |offset| -> px from center (wide cards
-                                  # need more room than the tall layout)
 COS, SIN = math.cos(math.radians(ANGLE)), math.sin(math.radians(ANGLE))
 CANVAS_W = int(BASE_W * COS + BASE_H * SIN) + 8
 CANVAS_H = int(BASE_W * SIN + BASE_H * COS) + 8
+
+# slide animation
+ANIM_MS = 200                     # carousel slide between selections
+FADE_MS = 500                     # crossfade into the applied result
+CULL = 2.4                        # |rel| beyond this, the card is hidden
+
+# Piecewise-linear curves over |rel|. The knots at 1 and 2 keep the resting
+# look of the original fixed layout (sides at ±380/±720px, scales .85/.62,
+# opacity .60/.35); between the knots the carousel just interpolates.
+SCALE_PTS = [(0.0, CENTER_SCALE), (1.0, 0.85), (2.0, 0.62), (CULL, 0.55)]
+OFF_PTS = [(0.0, 0.0), (1.0, 380), (2.0, 720), (CULL, 900)]
+OP_PTS = [(0.0, 1.0), (1.0, 0.60), (2.0, 0.35), (CULL, 0.0)]
+
 
 # ─────────────────────────── theme ────────────────────────────────────────
 
@@ -107,6 +118,16 @@ window.{PICKER_CLASS} {{ background: transparent; }}
 # ─────────────────────────── helpers ──────────────────────────────────────
 
 
+def lerp_table(a, pts):
+    """Piecewise-linear interpolation of `a` through (x, value) knots."""
+    if a >= pts[-1][0]:
+        return pts[-1][1]
+    for (x0, v0), (x1, v1) in zip(pts, pts[1:]):
+        if a <= x1:
+            return v0 + (v1 - v0) * (a - x0) / (x1 - x0)
+    return pts[-1][1]
+
+
 def spawn_detached(cmd, env=None):
     subprocess.Popen(["setsid"] + cmd, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
@@ -143,9 +164,10 @@ def load_cover(path, w, h):
 
 
 def render_card(base_pb, ring, scale, accent):
-    """One rhombus card as a pixbuf: rounded 3:4 art rotated ANGLE degrees,
+    """One rhombus card as a pixbuf: rounded 10:7 art rotated ANGLE degrees,
     optionally ringed in the accent color. base_pb is the cover-cropped art
-    at BASE_W×BASE_H (no ring baked in)."""
+    at BASE_W×BASE_H (no ring baked in). Textures are rendered once at
+    CENTER_SCALE and scaled down per frame during slides."""
     cw, ch = int(CANVAS_W * scale), int(CANVAS_H * scale)
     surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, cw, ch)
     cr = cairo.Context(surf)
@@ -154,13 +176,16 @@ def render_card(base_pb, ring, scale, accent):
     cr.scale(scale, scale)
     x, y = -BASE_W / 2, -BASE_H / 2
     radius = 14
-    # rounded-rect clip, then the art
-    cr.new_sub_path()
-    cr.arc(x + BASE_W - radius, y + radius, radius, -math.pi / 2, 0)
-    cr.arc(x + BASE_W - radius, y + BASE_H - radius, radius, 0, math.pi / 2)
-    cr.arc(x + radius, y + BASE_H - radius, radius, math.pi / 2, math.pi)
-    cr.arc(x + radius, y + radius, radius, math.pi, 3 * math.pi / 2)
-    cr.close_path()
+
+    def rounded():
+        cr.new_sub_path()
+        cr.arc(x + BASE_W - radius, y + radius, radius, -math.pi / 2, 0)
+        cr.arc(x + BASE_W - radius, y + BASE_H - radius, radius, 0, math.pi / 2)
+        cr.arc(x + radius, y + BASE_H - radius, radius, math.pi / 2, math.pi)
+        cr.arc(x + radius, y + radius, radius, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+
+    rounded()
     cr.save()
     cr.clip()
     cr.set_source_rgb(0.08, 0.08, 0.08)   # shows while art is absent
@@ -171,12 +196,7 @@ def render_card(base_pb, ring, scale, accent):
     cr.restore()
     if ring and base_pb is not None:
         # accent ring hugging the rotated card
-        cr.new_sub_path()
-        cr.arc(x + BASE_W - radius, y + radius, radius, -math.pi / 2, 0)
-        cr.arc(x + BASE_W - radius, y + BASE_H - radius, radius, 0, math.pi / 2)
-        cr.arc(x + radius, y + BASE_H - radius, radius, math.pi / 2, math.pi)
-        cr.arc(x + radius, y + radius, radius, math.pi, 3 * math.pi / 2)
-        cr.close_path()
+        rounded()
         cr.set_source_rgba(*rgba(accent, 1.0))
         cr.set_line_width(5)
         cr.stroke()
@@ -205,8 +225,14 @@ class Picker(Gtk.Window):
         self.set_skip_pager_hint(True)
         self.set_keep_above(True)
         self.set_type_hint(Gdk.WindowTypeHint.UTILITY)
-        self.connect("focus-out-event", lambda *_: (self._quit(), False)[1])
-        self.connect("destroy", lambda *_: self._quit())
+        # once we start applying (the crossfade overlay owns the screen),
+        # focus-out must no longer kill us mid-transition
+        self._applying = False
+        self.connect("focus-out-event",
+                     lambda *_: (self._quit() if not self._applying
+                                 else None, False)[1])
+        self.connect("destroy", lambda *_: (self._quit() if not self._applying
+                                            else None))
         self.connect("key-press-event", self._key)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -231,6 +257,23 @@ class Picker(Gtk.Window):
         self.name_lbl.set_halign(Gtk.Align.CENTER)
         root.pack_start(self.name_lbl, False, False, 12)
 
+        # one persistent card widget per item — the slide animation just
+        # moves/scales them instead of rebuilding the carousel
+        self._bases = [None] * len(self.items)
+        self._widgets = []
+        self._plain = {}          # i -> art-only texture (lazy)
+        self._ring = {}           # i -> ringed texture (lazy)
+        self._xy = [None] * len(self.items)   # i -> last (x, y) in fixed
+        self._ztop = -1
+        for i, (name, _path, _cur) in enumerate(self.items):
+            ev = Gtk.EventBox()
+            img = Gtk.Image()
+            ev.add(img)
+            ev.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+            ev.connect("button-press-event", self._card_click, i)
+            self.fixed.put(ev, 0, 0)   # positioned by _frame
+            self._widgets.append(ev)
+
         self.set_default_size(self.fixed.get_size_request()[0],
                               CANVAS_H * CENTER_SCALE + 100)
         self.set_resizable(False)
@@ -238,20 +281,51 @@ class Picker(Gtk.Window):
         if vis:
             self.set_visual(vis)
         self.show_all()
+
+        # carousel position as a float — animates toward the selection
+        self._pos = float(self.sel)
+        self._anim_from = self._anim_to = self._pos
+        self._anim_t0 = 0.0
+        self._anim_id = None
+        self._fade_id = None
+        self._ov = None
+        self._snap = None
+        self._frame(self._pos)
+
         self.present()   # ask the WM for input focus — the arrow keys need it
-        mon = Gdk.Display.get_default().get_monitor(0)
-        if mon:
-            g = mon.get_geometry()
-            self.move(max(8, g.x + (g.width - 1500) // 2),
-                      max(8, g.y + (g.height - self.get_allocated_height()) // 2))
+        # Center AFTER the window is mapped: bspwm places floating windows on
+        # its own, and a pre-map move() gets overridden. Twice, because the
+        # first call can still race the map.
+        GLib.timeout_add(60, self._center_once)
+        GLib.timeout_add(350, self._center_once)
         self.grab_focus()
 
-        # load cover-cropped art in the background; relayout as each lands
-        self._bases = [None] * len(self.items)
+        # load cover-cropped art in the background; refresh as each lands
         self._pool = ThreadPoolExecutor(max_workers=4)
         for i, (_n, path, _c) in enumerate(self.items):
             self._pool.submit(self._load_one, i, path)
-        self._layout()
+
+    def _center_once(self):
+        if not self.get_visible():
+            return False        # withdrawn (applying) — nothing to center
+        disp = Gdk.Display.get_default()
+        win = self.get_window()
+        mon = disp.get_monitor_at_window(win) if win else None
+        if mon is None:
+            mon = disp.get_monitor(0)
+        if mon is None:
+            return False
+        g = mon.get_geometry()
+        # the REAL mapped size: Gtk.Fixed grows the window past its request
+        # (the ±720px side cards stick out), and get_size() can still report
+        # the default mid-map — the allocation is authoritative
+        alloc = self.get_allocation()
+        w, h = alloc.width, alloc.height
+        if w <= 1 or h <= 1:
+            w, h = self.get_default_size()
+        self.move(int(g.x + max(0, (g.width - w)) // 2),
+                  int(g.y + max(0, (g.height - h)) // 2))
+        return False
 
     # -- data ----------------------------------------------------------
     def _wallpapers(self):
@@ -288,61 +362,92 @@ class Picker(Gtk.Window):
     # -- rendering -------------------------------------------------------
     def _load_one(self, i, path):
         pb = load_cover(path, BASE_W, BASE_H)
+
         def apply():
             self._bases[i] = pb
-            self._layout()
+            # drop cached textures so the new art is baked in on the next frame
+            self._plain.pop(i, None)
+            self._ring.pop(i, None)
+            self._frame(self._pos)
             return False
         GLib.idle_add(apply)
+
+    def _tex(self, i, ring):
+        cache = self._ring if ring else self._plain
+        if i not in cache:
+            cache[i] = render_card(self._bases[i], ring, CENTER_SCALE,
+                                   self.c["accent"])
+        return cache[i]
 
     def _dbg(self, msg):
         if os.environ.get("NW_PICKER_DEBUG"):
             print(msg, file=sys.stderr, flush=True)
 
-    def _layout(self):
-        """(Re)build the carousel around the selected card. Side cards first,
-        the ringed center card last so it paints on top."""
-        try:
-            self._layout_inner()
-        except Exception as e:
-            self._dbg(f"_layout failed: {e!r}")
-            raise
-
-    def _layout_inner(self):
-        for child in self.fixed.get_children():
-            self.fixed.remove(child)
+    def _frame(self, pos):
+        """Position/scale/opacity every card for carousel position `pos`
+        (a float: 0.0 = first item centered). Cards outside ±CULL hide."""
         n = len(self.items)
-        self._dbg(f"layout: n={n} sel={self.sel} "
-                  f"bases={sum(b is not None for b in self._bases)}")
         if not n:
             return
         cx = self.fixed.get_size_request()[0] / 2
         cy = self.fixed.get_size_request()[1] / 2
-        for rel in (2, -2, 1, -1):
-            idx = self.sel + rel
-            if 0 <= idx < n:
-                self._place_card(idx, rel, cx, cy)
-        # center last (topmost)
-        self._place_card(self.sel, 0, cx, cy)
-        self.name_lbl.set_text(self.items[self.sel][0])
-        # cards are added AFTER the window's initial show_all, so they need
-        # showing explicitly or the carousel is invisible
-        self.fixed.show_all()
+        ring_idx = int(round(pos))
+        if not (0 <= ring_idx < n):
+            ring_idx = -1
+        best, bestd = -1, 99.0
+        for i, ev in enumerate(self._widgets):
+            rel = i - pos
+            a = abs(rel)
+            if a > CULL:
+                if ev.get_visible():
+                    ev.hide()
+                continue
+            if not ev.get_visible():
+                ev.show()
+            sc = lerp_table(a, SCALE_PTS)
+            pb = self._tex(i, ring=(i == ring_idx))
+            f = sc / CENTER_SCALE
+            w = max(1, int(pb.get_width() * f))
+            h = max(1, int(pb.get_height() * f))
+            spb = (pb if f >= 0.999 else
+                   pb.scale_simple(w, h, GdkPixbuf.InterpType.BILINEAR))
+            ev.get_child().set_from_pixbuf(spb)
+            ev.set_opacity(lerp_table(a, OP_PTS))
+            off = lerp_table(a, OFF_PTS) * (1 if rel >= 0 else -1)
+            x, y = int(cx + off - w / 2), int(cy - h / 2)
+            self._xy[i] = (x, y)
+            self.fixed.move(ev, x, y)
+            if a < bestd:
+                bestd, best = a, i
+        # keep the most-central card on top of its neighbors. This PyGObject
+        # build lacks raise_(), so reorder by remove + re-put (last put wins
+        # the stacking order in a Gtk.Fixed).
+        if best >= 0 and best != self._ztop:
+            ev = self._widgets[best]
+            x, y = self._xy[best]
+            self.fixed.remove(ev)
+            self.fixed.put(ev, x, y)
+            self._ztop = best
 
-    def _place_card(self, idx, rel, cx, cy):
-        scale = CENTER_SCALE if rel == 0 else SIDE_SCALES[abs(rel)]
-        pb = render_card(self._bases[idx], rel == 0, scale,
-                         self.c["accent"])
-        self._dbg(f"card {idx} rel={rel} -> {pb.get_width()}x{pb.get_height()}")
-        ev = Gtk.EventBox()
-        img = Gtk.Image.new_from_pixbuf(pb)
-        ev.add(img)
-        if rel:
-            ev.set_opacity(SIDE_OPACITY[abs(rel)])
-        ev.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-        ev.connect("button-press-event", self._card_click, idx)
-        off = 0 if rel == 0 else SIDE_OFFSET[abs(rel)] * (1 if rel > 0 else -1)
-        self.fixed.put(ev, int(cx + off - pb.get_width() / 2),
-                       int(cy - pb.get_height() / 2))
+    # -- slide animation ---------------------------------------------------
+    def _animate_to(self, target):
+        self._anim_from = self._pos
+        self._anim_to = target
+        self._anim_t0 = time.monotonic()
+        if self._anim_id is None:
+            self._anim_id = GLib.timeout_add(16, self._tick)
+
+    def _tick(self):
+        t = (time.monotonic() - self._anim_t0) / (ANIM_MS / 1000)
+        if t >= 1.0:
+            self._anim_id = None
+            self._frame(self._anim_to)
+            self._pos = self._anim_to
+            return False
+        e = 1 - (1 - t) ** 3             # ease-out cubic
+        self._pos = self._anim_from + (self._anim_to - self._anim_from) * e
+        self._frame(self._pos)
+        return True
 
     # -- actions -----------------------------------------------------------
     def _card_click(self, widget, ev, idx):
@@ -359,23 +464,117 @@ class Picker(Gtk.Window):
         if idx == self.sel:
             return
         self.sel = idx
-        self._layout()
+        self.name_lbl.set_text(self.items[idx][0])
+        self._animate_to(float(idx))
 
     def _apply(self):
         if not self.items:
             self._quit()
             return
         name, path = self.items[self.sel][0], self.items[self.sel][1]
+        if self._anim_id is not None:      # land the slide first
+            GLib.source_remove(self._anim_id)
+            self._anim_id = None
+            self._pos = float(self.sel)
+            self._frame(self._pos)
+        self._applying = True
+        # snapshot the desktop NOW so the crossfade can dissolve from it
+        snap = f"/tmp/nw-picker-fade-{os.getpid()}.png"
+        try:
+            subprocess.run(["import", "-window", "root", snap],
+                           capture_output=True, timeout=8)
+            if not os.path.exists(snap):
+                snap = None
+        except Exception:
+            snap = None
+        self._snap = snap
+        self.hide()   # this PyGObject build lacks withdraw(); hide() is it
         if self.mode == "background":
             spawn_detached(["nw-omarchy-bg-set", path])
+            target = os.path.basename(path)
+
+            def changed():
+                try:
+                    cur = os.path.basename(os.path.realpath(
+                        os.path.join(STATE, "background")))
+                except OSError:
+                    return False
+                return cur == target
+            self._watch(changed, 3.0)
         else:
-            if name != self._current_theme():
-                env = dict(os.environ)
-                env.setdefault("OMARCHY_PATH",
-                               "/usr/share/omarchy"
-                               if os.path.isdir(THEMES_DIR) else "")
-                spawn_detached(["omarchy-theme-set", name], env=env)
-        self._quit()
+            if name == self._current_theme():
+                self._fade()               # nothing will change — just reveal
+                return
+            env = dict(os.environ)
+            env.setdefault("OMARCHY_PATH",
+                           "/usr/share/omarchy"
+                           if os.path.isdir(THEMES_DIR) else "")
+            spawn_detached(["omarchy-theme-set", name], env=env)
+            self._watch(lambda: self._current_theme() == name, 20.0)
+
+    def _watch(self, changed, timeout_s):
+        """Poll for the change to land, then crossfade. Fade anyway on
+        timeout so we never hang over a stale snapshot."""
+        t0 = time.monotonic()
+
+        def poll():
+            if changed():
+                self._fade()
+                return False
+            if time.monotonic() - t0 > timeout_s:
+                self._fade()
+                return False
+            return True
+        GLib.timeout_add(120, poll)
+
+    def _fade(self):
+        """Full-screen overlay with the pre-change snapshot, dissolving to
+        reveal the new wallpaper/theme underneath."""
+        if self._snap is None:
+            self._quit()
+            return
+        disp = Gdk.Display.get_default()
+        mon = disp.get_monitor(0) or disp.get_monitor_at_pointer(None)
+        g = mon.get_geometry()
+        ov = Gtk.Window(type=Gtk.WindowType.TOPLEVEL)
+        ov.set_wmclass(PICKER_CLASS, PICKER_CLASS)   # reuse the floating rule
+        ov.set_decorated(False)
+        ov.set_skip_taskbar_hint(True)
+        ov.set_skip_pager_hint(True)
+        ov.set_keep_above(True)
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                self._snap, g.width, g.height, True)
+        except Exception:
+            self._quit()
+            return
+        ov.add(Gtk.Image.new_from_pixbuf(pb))
+        ov.set_default_size(g.width, g.height)
+        ov.move(g.x, g.y)
+        ov.set_opacity(1.0)
+        self._ov = ov
+        ov.show_all()
+        ov.present()
+        self._fade_t0 = time.monotonic()
+        self._fade_id = GLib.timeout_add(16, self._fade_tick)
+
+    def _fade_tick(self):
+        t = (time.monotonic() - self._fade_t0) / (FADE_MS / 1000)
+        if t >= 1.0:
+            self._fade_id = None
+            if self._ov is not None:
+                self._ov.destroy()
+                self._ov = None
+            if self._snap and os.path.exists(self._snap):
+                try:
+                    os.remove(self._snap)
+                except OSError:
+                    pass
+            Gtk.main_quit()
+            return False
+        if self._ov is not None:
+            self._ov.set_opacity(max(0.0, 1.0 - t * t))   # ease-in
+        return True
 
     def _current_theme(self):
         try:
