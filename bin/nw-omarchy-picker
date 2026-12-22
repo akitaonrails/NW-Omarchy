@@ -61,7 +61,7 @@ CANVAS_W = int(BASE_W * COS + BASE_H * SIN) + 8
 CANVAS_H = int(BASE_W * SIN + BASE_H * COS) + 8
 
 # slide animation
-ANIM_MS = 200                     # carousel slide between selections
+ANIM_MS = 260                     # carousel slide between selections
 FADE_MS = 500                     # crossfade into the applied result
 CULL = 2.4                        # |rel| beyond this, the card is hidden
 
@@ -391,12 +391,14 @@ class Picker(Gtk.Window):
             return
         cx = self.fixed.get_size_request()[0] / 2
         cy = self.fixed.get_size_request()[1] / 2
-        ring_idx = int(round(pos))
-        if not (0 <= ring_idx < n):
-            ring_idx = -1
+        # CYCLIC carousel: rel wraps, so the row is seamless and both arrows
+        # always have somewhere to go — a dead clamp at the ends looked like
+        # "no animation at all" when the current item sorted last.
+        half = n / 2
+        ring_idx = int(round(pos)) % n
         best, bestd = -1, 99.0
         for i, ev in enumerate(self._widgets):
-            rel = i - pos
+            rel = (i - pos + half) % n - half
             a = abs(rel)
             if a > CULL:
                 if ev.get_visible():
@@ -460,12 +462,19 @@ class Picker(Gtk.Window):
         return True
 
     def _select(self, idx):
-        idx = max(0, min(idx, len(self.items) - 1))
-        if idx == self.sel:
+        n = len(self.items)
+        if not n:
+            return
+        idx %= n                       # wrap past either end
+        # animate to the NEAREST cyclic step from wherever the carousel is
+        # headed, so rapid presses chain instead of jumping
+        cur = int(round(self._anim_to)) % n
+        step = (idx - cur + n // 2) % n - n // 2
+        if step == 0 and idx == self.sel:
             return
         self.sel = idx
         self.name_lbl.set_text(self.items[idx][0])
-        self._animate_to(float(idx))
+        self._animate_to(int(round(self._anim_to)) + step)
 
     def _apply(self):
         if not self.items:
