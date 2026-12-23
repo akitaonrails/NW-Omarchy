@@ -98,12 +98,11 @@ def brightness_percent(device=None):
     if device:
         cmd = ["brightnessctl", "--device", device, "-m"]
     out = sh(*cmd)
-    parts = out.split(",")
-    if len(parts) >= 3:
-        m = re.match(r"(\d+)%", parts[2])
-        if m:
-            return int(m.group(1))
-    return 0
+    # brightnessctl -m field order varies between versions (old:
+    # class,device,current,max,pct; new: device,class,current,pct,max), so
+    # find the percentage wherever it is instead of at a fixed index
+    m = re.search(r"(\d+)%", out)
+    return int(m.group(1)) if m else 0
 
 
 def kill_previous():
