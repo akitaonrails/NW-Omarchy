@@ -2,7 +2,7 @@
 
 This is a **layered** add-on for Omarchy that adds a bspwm/picom login session **alongside** Hyprland. The project's X server target is **XLibre** (a maintained `xorg-server` fork). It must never modify the Omarchy install or break the Hyprland session.
 
-**XLibre framing:** XLibre is supported via the official `[xlibre]` binary repo at `x11libre.net`, whose packages declare proper `provides=('xorg-server' ...)` and do **not** conflict with `xorg-xwayland`. So XLibre coexists with Hyprland (which uses `xorg-xwayland` for X11 client compat). The swap is part of the regular `install.sh --apply` pipeline (`install/xlibre.sh`, runs last, idempotent). `bin/nw-omarchy-xlibre-migrate` is a stub kept around for muscle-memory. Stock `xorg-server` still works as a fallback (every config in this repo is libxcb/libx11 client-side, not server-side).
+**XLibre framing:** XLibre is supported via the official `[xlibre-stable]` binary repo at `packages.xlibre.net`, whose packages declare proper `provides=('xorg-server' ...)` and do **not** conflict with `xorg-xwayland`. So XLibre coexists with Hyprland (which uses `xorg-xwayland` for X11 client compat). The swap is part of the regular `install.sh --apply` pipeline (`install/xlibre.sh`, runs last, idempotent). `bin/nw-omarchy-xlibre-migrate` is a stub kept around for muscle-memory. Stock `xorg-server` still works as a fallback (every config in this repo is libxcb/libx11 client-side, not server-side).
 
 ## Versioning, releases, upgrades (post-1.0)
 

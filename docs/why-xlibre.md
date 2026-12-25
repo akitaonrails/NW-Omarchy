@@ -11,7 +11,7 @@ The project's core technical pitch is simple: the upstream X.Org Server is, in i
 Distros that ship XLibre as default or tier-one packaging:
 - **Artix Linux** ([2026.04+](https://linuxiac.com/artix-linux-2026-04-released-with-xlibre-as-default-x-serve/)) — default X server
 - **Fedora** — [open Change proposal](https://fedoraproject.org/wiki/Changes) to migrate
-- **Arch Linux** — official binary repo at `x11libre.net/repo/arch_based/` (what nw-omarchy uses)
+- **Arch Linux** — official binary repo at `packages.xlibre.net/arch/stable` (what nw-omarchy uses)
 
 ## Why XLibre over `xorg-server`
 

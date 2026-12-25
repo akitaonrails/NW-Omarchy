@@ -38,8 +38,8 @@ which is incompatible with the arch xorg-server's ABIs. That's why the swap must
 
 XLibre is the last step of the regular install pipeline (`install/xlibre.sh`, run by `install/all.sh`). The same `./install.sh --apply` that lays down the bspwm session also handles the X server swap. Pipeline:
 
-1. Trust XLibre signing key `73580DE2EDDFA6D6` (skip if trusted)
-2. Append `[xlibre]` repo to `/etc/pacman.conf` (skip if present)
+1. Trust the XLibre signing key `0C92313001CFCA27627B9098B97F7C613F359424` (skip if trusted)
+2. Append the `[xlibre-stable]` repo to `/etc/pacman.conf` (skip if present). An old `[xlibre]` entry pointing at `x11libre.net` is backed up and repointed, since that mirror was shut down on 2026-08-12
 3. `pacman -Sy`
 4. Compute the install set from installed `xorg-*` / `xf86-*` packages — or, if no `xorg-server` is present (a Wayland-only omarchy), install XLibre fresh so the bspwm session has an X server at all
 5. Validate every computed target against the synced repo, dropping any with no build (one missing target aborts the *whole* `pacman -S`, which would leave xorg-server in place)
@@ -57,10 +57,10 @@ Manual until the migrate tool grows up post-1.0:
 sudo pacman -S xorg-server xorg-server-common xf86-input-libinput
 ```
 
-Pacman prompts "Remove xlibre-xserver? [y/N]" to resolve the conflict — answer **y** (the command above is interactive, so it waits for you). The `[xlibre]` repo entry and signing key are left in place — remove manually if desired:
+Pacman prompts "Remove xlibre-xserver? [y/N]" to resolve the conflict — answer **y** (the command above is interactive, so it waits for you). The `[xlibre-stable]` repo entry and signing key are left in place — remove manually if desired:
 ```bash
-sudo sed -i '/^\[xlibre\]/,/^$/d' /etc/pacman.conf
-sudo pacman-key --delete 73580DE2EDDFA6D6
+sudo sed -i '/^\[xlibre-stable\]/,/^$/d' /etc/pacman.conf
+sudo pacman-key --delete 0C92313001CFCA27627B9098B97F7C613F359424
 ```
 
 ## Risk and rollback plan

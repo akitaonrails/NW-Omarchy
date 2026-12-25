@@ -88,6 +88,8 @@ The script:
 2. Compares the local installed tag against the latest `v*` tag on the remote.
 3. If a new tag is available: `git fetch && git checkout v<latest>`, runs every `migrations/<v>.sh` between current and latest in version-sort order, then `install.sh --apply`, then writes the new version to `~/.local/state/nw-omarchy/version`.
 
+> **Coming from 1.0.1 or older with XLibre installed?** Its package mirror was shut down, so step 1 fails on the dead `[xlibre]` repo. Run `nw-omarchy-upgrade --no-pacman` once: it repoints the repo, and normal upgrades work again afterwards.
+
 Pass `--no-pacman` to skip the system upgrade and only update nw-omarchy. Pass `--yes` to skip confirmation prompts.
 
 ## Documentation

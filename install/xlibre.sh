@@ -9,7 +9,9 @@
 # Idempotent: re-running on a system already on XLibre is a no-op.
 # Pipeline:
 #   1. Trust the XLibre signing key (skip if already trusted)
-#   2. Add the [xlibre] repo to /etc/pacman.conf (skip if present)
+#   2. Add the [xlibre-stable] repo to /etc/pacman.conf (skip if present),
+#      or repoint an old [xlibre] entry at it: the x11libre.net mirror was
+#      shut down on 2026-08-12, and a dead repo fails every `pacman -Sy`
 #   3. Compute swap set from currently-installed xorg/xf86 packages, dropping
 #      any target with no build in the repo (a single missing target would
 #      otherwise abort the whole transaction)
@@ -23,8 +25,12 @@ set -euo pipefail
 
 : "${DRY_RUN:?must be set by caller (install/all.sh)}"
 
-XLIBRE_KEY=73580DE2EDDFA6D6
-XLIBRE_REPO_URL='https://x11libre.net/repo/arch_based/x86_64'
+# Full fingerprint, so a keyserver can't hand us a short-ID collision.
+# Cross-checked against xlibre-arch.github.io and the ArchWiki.
+XLIBRE_KEY=0C92313001CFCA27627B9098B97F7C613F359424
+XLIBRE_REPO=xlibre-stable
+XLIBRE_REPO_URL='https://packages.xlibre.net/arch/stable/$arch'
+OLD_REPO_URL='https://x11libre.net/repo/arch_based/x86_64'
 PACMAN_CONF=/etc/pacman.conf
 
 say() { printf '%s\n' "$*"; }
@@ -61,7 +67,10 @@ have_xlibre=0; have_xorg=0
 pkg_installed xlibre-xserver && have_xlibre=1
 pkg_installed xorg-server    && have_xorg=1
 
-if [ "$have_xlibre" = 1 ] && [ "$have_xorg" = 0 ]; then
+stale_repo=0
+grep -qF "$OLD_REPO_URL" "$PACMAN_CONF" && stale_repo=1
+
+if [ "$have_xlibre" = 1 ] && [ "$have_xorg" = 0 ] && [ "$stale_repo" = 0 ]; then
     say "xlibre: already on XLibre — nothing to do."
     exit 0
 fi
@@ -75,18 +84,33 @@ else
     run sudo pacman-key --lsign-key "$XLIBRE_KEY"
 fi
 
-if grep -q '^\[xlibre\]' "$PACMAN_CONF"; then
-    say "✓ [xlibre] repo already in $PACMAN_CONF"
+if [ "$stale_repo" = 1 ]; then
+    say "→ repointing the retired x11libre.net repo at $XLIBRE_REPO_URL"
+    backup_dir="${NW_OMARCHY_STATE:-$HOME/.local/state/nw-omarchy}/backups"
+    run mkdir -p "$backup_dir"
+    run cp "$PACMAN_CONF" "$backup_dir/etc_pacman.conf.$(date +%Y%m%d-%H%M%S)"
+    run sudo sed -i "s#$OLD_REPO_URL#$XLIBRE_REPO_URL#" "$PACMAN_CONF"
+    # Upstream drops the old [xlibre] section name at the end of 2026.
+    if ! grep -q "^\[$XLIBRE_REPO\]" "$PACMAN_CONF"; then
+        run sudo sed -i "s/^\[xlibre\]/[$XLIBRE_REPO]/" "$PACMAN_CONF"
+    fi
+elif grep -qE '^\[xlibre(-stable|-oldstable|-beta)?\]' "$PACMAN_CONF"; then
+    say "✓ XLibre repo already in $PACMAN_CONF"
 else
-    say "→ adding [xlibre] repo to $PACMAN_CONF"
+    say "→ adding [$XLIBRE_REPO] repo to $PACMAN_CONF"
     if [ "$DRY_RUN" != "1" ]; then
-        printf '\n[xlibre]\nServer = %s\n' "$XLIBRE_REPO_URL" | sudo tee -a "$PACMAN_CONF" >/dev/null
+        printf '\n[%s]\nServer = %s\n' "$XLIBRE_REPO" "$XLIBRE_REPO_URL" | sudo tee -a "$PACMAN_CONF" >/dev/null
     else
-        say "[dry] append [xlibre] / Server=$XLIBRE_REPO_URL to $PACMAN_CONF"
+        say "[dry] append [$XLIBRE_REPO] / Server=$XLIBRE_REPO_URL to $PACMAN_CONF"
     fi
 fi
 
 run sudo pacman -Sy
+
+if [ "$have_xlibre" = 1 ] && [ "$have_xorg" = 0 ]; then
+    say "xlibre: already on XLibre; repo updated."
+    exit 0
+fi
 
 # ── compute install set ──────────────────────────────────────────────
 declare -a to_install=(xlibre-xserver xlibre-xserver-common)

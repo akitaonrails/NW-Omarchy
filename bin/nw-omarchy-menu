@@ -86,7 +86,7 @@ show_capture_menu() {
                 xcolor -s clipboard
                 notify-send -u low "󰃉  Color copied to clipboard"
             else
-                notify-send -u critical "Color picker needs xcolor (yay -S xcolor)"
+                notify-send -u critical "Color picker needs xcolor (sudo pacman -S xcolor)"
             fi
             ;;
         *) back_to show_trigger_menu ;;

@@ -31,7 +31,7 @@ This is the same pattern Omarchy uses for hypr/bash. The shims are the only file
 6. **themed.sh** — wire nw-omarchy templates into Omarchy's theme refresh flow.
 7. **gestures.sh** — configure libinput gestures for the X11 session.
 8. **alacritty.sh** — import the nw-omarchy terminal keybindings.
-9. **xlibre.sh** — add the official `[xlibre]` binary repo and install or swap to XLibre last.
+9. **xlibre.sh** — add the official `[xlibre-stable]` binary repo and install or swap to XLibre last.
 
 Every step honours `$DRY_RUN`. With `DRY_RUN=1` (the default), commands are printed with a `[dry]` prefix and never run.
 
