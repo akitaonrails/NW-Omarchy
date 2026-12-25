@@ -1,5 +1,12 @@
 # nw-omarchy
 
+> [!WARNING]
+> **This project is paused indefinitely and is looking for a new maintainer.**
+>
+> I don't have the time or energy to keep testing it, keep it secure, and keep up with Omarchy, so don't expect fixes, reviews, or new releases from me. The last release targets Omarchy 3.x; **Omarchy 4 is not supported**, and I don't recommend installing this on a current system.
+>
+> If you want to take it over, I can transfer ownership of the repository. It needs someone very committed: this installs a whole login session, a lock screen, and a replacement X server on other people's machines, so it has to be tested on real hardware and kept secure for the long run. If that's you, [open an issue](https://github.com/akitaonrails/NW-Omarchy/issues/new) and tell me how you plan to maintain it.
+
 A secondary login option for Omarchy: **bspwm + picom (upstream v13) on XLibre**, layered on top of an existing Omarchy install. Ports as much of the Hyprland look-and-feel and keybindings as the X11 stack allows — rounded corners, blur, shadows, fade-on-open/close — all running on a maintained X server.
 
 > "Not Wayland Omarchy." Sits parallel to Hyprland — your Omarchy session is untouched.
